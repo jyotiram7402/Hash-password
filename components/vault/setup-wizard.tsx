@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Printer, WandSparkles } from 'lucide-react'
 import { APP_NAME } from '@/lib/config'
 import { siteUrl } from '@/lib/env'
@@ -50,13 +50,20 @@ import { CopyButton } from '@/components/vault/copy-button'
 
 type Step = 1 | 2 | 3
 
+/**
+ * Step 2 holds these while the Recovery Key is on screen, and nothing else
+ * bounds that: auto-lock only runs once the gate is unlocked. Fifteen minutes
+ * is enough to print a key and write it down; after that they are discarded
+ * and setup starts again, which costs nothing because nothing has been saved.
+ */
+const STEP_2_WINDOW_MS = 15 * 60_000
+
 interface PreparedKeys {
   salt: Uint8Array<ArrayBuffer>
   masterKek: CryptoKey
   recoveryKek: CryptoKey
   /** Extractable only until the row is inserted; dropped immediately after. */
   vaultKey: CryptoKey
-  recoveryKeyText: string
   wrapped: WrappedKey
   recoveryWrapped: WrappedKey
 }
@@ -80,7 +87,11 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const [prepared, setPrepared] = useState<PreparedKeys | null>(null)
+  // The keys wait in a ref, never in React state (which is inspectable and
+  // ends up in DevTools snapshots); only the text to show is state.
+  const preparedRef = useRef<PreparedKeys | null>(null)
+  const savingRef = useRef(false)
+  const [recoveryKeyText, setRecoveryKeyText] = useState<string | null>(null)
   const [tail, setTail] = useState('')
 
   const strength = useMemo(
@@ -90,14 +101,35 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
   const caution = useMemo(() => masterPasswordCaution(password, email), [password, email])
 
   const site = siteUrl()
-  const kitText = prepared
+  const kitText = recoveryKeyText
     ? buildEmergencyKit({
         appName: APP_NAME,
         siteUrl: site,
         email: email ?? 'your account',
-        recoveryKey: prepared.recoveryKeyText,
+        recoveryKey: recoveryKeyText,
       })
     : ''
+
+  // The tab being hidden is deliberately NOT a trigger here: the print and
+  // save dialogs on this very step briefly hide it on some platforms.
+  useEffect(() => {
+    if (step !== 2) return
+    const timer = window.setTimeout(() => {
+      if (savingRef.current) return
+      preparedRef.current = null
+      setRecoveryKeyText(null)
+      setTail('')
+      setPassword('')
+      setConfirm('')
+      setAcknowledged(false)
+      setDial('idle')
+      setStep(1)
+      setError(
+        'Setup waited more than fifteen minutes, so the keys were discarded. Nothing was saved; start again from the master password.',
+      )
+    }, STEP_2_WINDOW_MS)
+    return () => window.clearTimeout(timer)
+  }, [step])
 
   // ---------------------------------------------------------------- step 1 --
 
@@ -143,15 +175,8 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
         recoveryVaultKeyAad(userId),
       )
 
-      setPrepared({
-        salt,
-        masterKek,
-        recoveryKek,
-        vaultKey,
-        recoveryKeyText: recoveryKey.text,
-        wrapped,
-        recoveryWrapped,
-      })
+      preparedRef.current = { salt, masterKek, recoveryKek, vaultKey, wrapped, recoveryWrapped }
+      setRecoveryKeyText(recoveryKey.text)
       setDial('idle')
       setStep(2)
     } catch (cause) {
@@ -169,8 +194,9 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
   // ---------------------------------------------------------------- step 2 --
 
   const handleCreateVault = async () => {
-    if (!prepared) return
-    if (recoveryKeyTail(tail) !== recoveryKeyTail(prepared.recoveryKeyText)) {
+    const prepared = preparedRef.current
+    if (!prepared || !recoveryKeyText) return
+    if (recoveryKeyTail(tail) !== recoveryKeyTail(recoveryKeyText)) {
       setError('Those four characters don’t match. Check the key above.')
       document.getElementById('setup-tail')?.focus()
       return
@@ -178,6 +204,7 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
 
     setError(null)
     setBusy(true)
+    savingRef.current = true
     try {
       const supabase = createClient()
       const keyset = await insertKeyset(supabase, userId, {
@@ -203,7 +230,8 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
       unlockSession({ userId, email, key: sessionKey, keyset, items: [] })
 
       // Drop every extractable reference as soon as the flow ends.
-      setPrepared(null)
+      preparedRef.current = null
+      setRecoveryKeyText(null)
       setPassword('')
       setConfirm('')
 
@@ -215,6 +243,7 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
         cause instanceof Error ? cause.message : 'Couldn’t create your vault. Nothing was saved.',
       )
     } finally {
+      savingRef.current = false
       setBusy(false)
     }
   }
@@ -224,12 +253,12 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
   }
 
   const handleDownload = () => {
-    if (!prepared) return
+    if (!recoveryKeyText) return
     downloadEmergencyKit({
       appName: APP_NAME,
       siteUrl: site,
       email: email ?? 'your account',
-      recoveryKey: prepared.recoveryKeyText,
+      recoveryKey: recoveryKeyText,
     })
     toast({ message: 'Emergency Kit downloaded', tone: 'success' })
   }
@@ -350,7 +379,7 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
         </form>
       ) : null}
 
-      {step === 2 && prepared ? (
+      {step === 2 && recoveryKeyText ? (
         <div className="w-full">
           <div className="no-print">
             <h1 className="plate text-2xl text-ink">Save your Recovery Key</h1>
@@ -360,9 +389,9 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
             </p>
 
             <div className="mt-6 rounded-panel border border-brass/50 bg-surface p-5">
-              <SecretText value={prepared.recoveryKeyText} size="lg" className="tracking-wide" />
+              <SecretText value={recoveryKeyText} size="lg" className="tracking-wide" />
               <div className="mt-4 flex flex-wrap items-center gap-2">
-                <CopyButton value={prepared.recoveryKeyText} label="Recovery Key" />
+                <CopyButton value={recoveryKeyText} label="Recovery Key" />
                 <Button onClick={handleDownload} size="sm">
                   <Download aria-hidden="true" className="size-4" />
                   Download Emergency Kit
