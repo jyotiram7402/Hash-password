@@ -278,6 +278,67 @@ export function isItemPayload(value: unknown): value is ItemPayload {
   return record.type === 'note'
 }
 
+/**
+ * A clean copy holding exactly the fields its type declares, or null when the
+ * value is not a valid payload at all.
+ *
+ * `isItemPayload` proves the known fields are well-formed; it strips nothing.
+ * A crafted backup file, or a payload written by a different version of the
+ * app, can carry extra keys — a `password` on a note, arbitrary junk, even an
+ * own `__proto__` property, which JSON.parse happily creates — and those would
+ * be spread into the next save, encrypted, synced and kept for good. Both
+ * crypto boundaries (encrypt and decrypt) and the backup reader go through
+ * here, so nothing undeclared is ever sealed into a row.
+ */
+export function sanitizeItemPayload(value: unknown): ItemPayload | null {
+  if (!isItemPayload(value)) return null
+
+  const common = {
+    v: 1 as const,
+    title: value.title,
+    notes: value.notes,
+    category: value.category,
+    tags: value.tags?.slice(),
+    favorite: value.favorite,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+  }
+
+  if (value.type === 'login') {
+    return {
+      ...common,
+      type: 'login',
+      url: value.url,
+      username: value.username,
+      password: value.password,
+      totp: value.totp,
+      passwordUpdatedAt: value.passwordUpdatedAt,
+      passwordHistory: value.passwordHistory?.map((entry) => ({
+        value: entry.value,
+        changedAt: entry.changedAt,
+      })),
+      fields: value.fields?.map((field) => ({
+        label: field.label,
+        value: field.value,
+        hidden: field.hidden,
+      })),
+    }
+  }
+  if (value.type === 'card') {
+    return {
+      ...common,
+      type: 'card',
+      cardholder: value.cardholder,
+      number: value.number,
+      expMonth: value.expMonth,
+      expYear: value.expYear,
+      cvv: value.cvv,
+      pin: value.pin,
+    }
+  }
+  return { ...common, type: 'note' }
+}
+
 /** Narrow a payload to a login without a cast at every call site. */
 export function isLogin(payload: ItemPayload): payload is LoginItem {
   return payload.type === 'login'

@@ -2,7 +2,7 @@ import { createBackup, type BackupFile } from '@/lib/crypto/backup'
 import { APP_SLUG } from '@/lib/config'
 import { downloadTextFile, isoDateStamp } from '@/lib/utils'
 import { hostOf } from '@/lib/security/url'
-import { stringifyCsv } from '@/lib/vault/csv'
+import { guardFormula, stringifyCsv } from '@/lib/vault/csv'
 import type { ItemPayload, VaultItem } from '@/lib/vault/types'
 
 /**
@@ -100,6 +100,10 @@ function customFieldsText(payload: ItemPayload): string {
 /**
  * Logins and notes only. Cards are never written to a plain file — they go in
  * encrypted backups, and the export dialog says so.
+ *
+ * The free-text columns (name, notes, fields) are guarded against spreadsheet
+ * formulas; the login columns are written exactly as stored, because the file
+ * exists to move credentials to another password manager intact.
  */
 export function buildPlainCsv(items: readonly VaultItem[]): string {
   const rows: string[][] = [[...CSV_HEADER]]
@@ -112,9 +116,9 @@ export function buildPlainCsv(items: readonly VaultItem[]): string {
       payload.category ?? '',
       payload.favorite ? '1' : '',
       payload.type === 'login' ? 'login' : 'note',
-      payload.title,
-      payload.notes ?? '',
-      customFieldsText(payload),
+      guardFormula(payload.title),
+      guardFormula(payload.notes ?? ''),
+      guardFormula(customFieldsText(payload)),
       '0',
       payload.type === 'login' ? (payload.url ?? '') : '',
       payload.type === 'login' ? (payload.username ?? '') : '',
