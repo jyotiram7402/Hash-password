@@ -37,7 +37,7 @@ You will not need to run a single command.
 3. Open `supabase/schema.sql` from this repository, copy **all** of it, and paste it in.
 4. Click **Run**.
 
-It should finish without errors. The script is safe to run again if you ever need to.
+It should finish without errors. The script is safe to run again if you ever need to, and you should run it again whenever you update the app: it only changes what is new.
 
 ### C. Authentication settings
 
@@ -227,6 +227,7 @@ Use a personal mailbox with two-factor for these accounts and for your vault sig
 | **"Can't reach the vault server"** | Free Supabase projects pause after about a week without activity. Open the Supabase dashboard and restore the project. |
 | **I forgot my master password** | On the unlock screen, choose **Use recovery key**, enter the key from your Emergency Kit, and set a new master password. |
 | **I lost both the master password and the Recovery Key** | The data cannot be recovered by anyone. On the unlock screen, open *Can't unlock at all?* → **Reset vault** to delete everything and start again. It asks for your sign-in password first. Your account survives. |
+| **"Sign in again to delete your account"** | Deleting the account needs a sign-in from the last fifteen minutes, so a stolen session can't do it. Sign out, sign in, and try again. Nothing was deleted. |
 | **Sign-in works but the vault is empty on a second device** | Check that both devices are signed into the same account, and that two-factor was completed if you turned it on. |
 
 ---
