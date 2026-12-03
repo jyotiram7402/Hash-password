@@ -8,7 +8,7 @@ import {
 } from '@/lib/crypto/constants'
 import { assertKdfParamsAllowed, deriveKeyMaterial } from '@/lib/crypto/kdf'
 import { randomBytes } from '@/lib/crypto/random'
-import { isItemPayload, type ItemPayload } from '@/lib/vault/types'
+import { sanitizeItemPayload, type ItemPayload } from '@/lib/vault/types'
 
 /**
  * Encrypted backup files.
@@ -178,5 +178,8 @@ export async function readBackup(file: BackupFile, password: string): Promise<It
     throw new BackupFormatError('The backup opened but its contents are damaged.')
   }
   if (!Array.isArray(parsed)) throw new BackupFormatError('The backup opened but its contents are damaged.')
-  return parsed.filter(isItemPayload)
+  // Untrusted file: keep only valid items, and of those only the declared fields.
+  return parsed
+    .map(sanitizeItemPayload)
+    .filter((payload): payload is ItemPayload => payload !== null)
 }

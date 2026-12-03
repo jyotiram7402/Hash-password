@@ -1,7 +1,7 @@
 import { fromBase64, toBase64, toBytes, utf8Decode, utf8Encode } from '@/lib/crypto/bytes'
 import { ENC_VERSION, IV_BYTES, PAD_BLOCK, itemAad } from '@/lib/crypto/constants'
 import { randomBytes } from '@/lib/crypto/random'
-import { isItemPayload, type EncryptedPayload, type ItemPayload } from '@/lib/vault/types'
+import { sanitizeItemPayload, type EncryptedPayload, type ItemPayload } from '@/lib/vault/types'
 
 export class ItemDecryptError extends Error {
   constructor(message = 'This item couldn’t be read.') {
@@ -36,7 +36,11 @@ export async function encryptItem(
   itemId: string,
   payload: ItemPayload,
 ): Promise<EncryptedPayload> {
-  const json = JSON.stringify(payload)
+  // Only the declared fields are ever sealed into a row, whatever the caller
+  // spread into the object (an imported backup, a favourite toggle, a form).
+  const clean = sanitizeItemPayload(payload)
+  if (!clean) throw new Error('This item failed validation and was not saved. Try again.')
+  const json = JSON.stringify(clean)
   const iv = randomBytes(IV_BYTES)
   const aad = utf8Encode(itemAad(userId, itemId, ENC_VERSION))
   const sealed = await crypto.subtle.encrypt(
@@ -84,8 +88,11 @@ export async function decryptItem(
   } catch {
     throw new ItemDecryptError()
   }
-  if (!isItemPayload(parsed)) throw new ItemDecryptError()
-  return parsed
+  // Validated and copied field by field: a row written before this check
+  // existed, or by another version of the app, still comes back clean.
+  const payload = sanitizeItemPayload(parsed)
+  if (!payload) throw new ItemDecryptError()
+  return payload
 }
 
 /**

@@ -175,7 +175,15 @@ export async function deleteKeyset(
 
 // ----------------------------------------------------------------- items ----
 
-/** Supabase returns at most 1000 rows per request, so page until a page is short. */
+/**
+ * Supabase returns at most "Max rows" per request (1000 by default; the README
+ * says to leave it there), so this pages. Each request also asks for the exact
+ * total, and the loop runs until that many rows are in hand — not until a page
+ * comes back short. Stopping at the first short page meant that a project with
+ * a lowered Max rows silently opened the vault with part of its rows, Health
+ * and export worked on that part, and a backup taken then was incomplete.
+ * Paging advances by what actually arrived, so no row is skipped either way.
+ */
 export async function fetchAllItemRows(
   supabase: SupabaseBrowserClient,
   userId: string,
@@ -184,9 +192,9 @@ export async function fetchAllItemRows(
   let from = 0
 
   for (;;) {
-    const { data, error } = await supabase
+    const { data, error, count } = await supabase
       .from('vault_items')
-      .select(ITEM_COLUMNS)
+      .select(ITEM_COLUMNS, { count: 'exact' })
       .eq('user_id', userId)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
@@ -195,8 +203,11 @@ export async function fetchAllItemRows(
     if (error) throwVaultError(error, 'Couldn’t load your items.')
     const page = asRows<EncryptedItemRow>(data)
     all.push(...page)
-    if (page.length < PAGE_SIZE) break
-    from += PAGE_SIZE
+
+    const total = typeof count === 'number' ? count : null
+    if (page.length === 0) break
+    if (total !== null ? all.length >= total : page.length < PAGE_SIZE) break
+    from += page.length
   }
 
   return all
