@@ -46,10 +46,12 @@ export const config = {
     {
       source:
         '/((?!_next/static|_next/image|pwa/|favicon.ico|icon.svg|apple-icon|opengraph-image|manifest.webmanifest|robots.txt|sw.js|offline.html|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|txt|xml|js|css|map)$).*)',
-      missing: [
-        { type: 'header', key: 'next-router-prefetch' },
-        { type: 'header', key: 'purpose', value: 'prefetch' },
-      ],
+      // Router prefetches fetch RSC payloads, not documents, and the vault's
+      // Server Components hold nothing sensitive, so skipping them is safe.
+      // A browser's own `Purpose: prefetch` can be a whole document that is
+      // then shown as-is, so those are NOT skipped: they get the CSP and the
+      // sign-in check like any other page load.
+      missing: [{ type: 'header', key: 'next-router-prefetch' }],
     },
   ],
 }

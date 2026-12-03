@@ -181,7 +181,6 @@ export function QuickUnlockSection() {
               id="qu-master"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              autoComplete="off"
               required
               invalid={Boolean(error)}
               aria-describedby={error ? 'qu-master-error' : undefined}

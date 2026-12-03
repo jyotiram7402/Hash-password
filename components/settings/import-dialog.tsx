@@ -288,7 +288,6 @@ export function ImportDialog({ open, onClose }: { open: boolean; onClose: () => 
                   id="import-backup-password"
                   value={backupPassword}
                   onChange={(event) => setBackupPassword(event.target.value)}
-                  autoComplete="off"
                 />
               </Field>
 

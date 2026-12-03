@@ -75,7 +75,9 @@ export function LoginForm() {
 
   const handleSignOut = async () => {
     const supabase = createClient()
-    await supabase.auth.signOut()
+    // Only this half-finished sign-in; the default scope would end every
+    // session on every device.
+    await supabase.auth.signOut({ scope: 'local' })
     setNeedsMfa(false)
     setPassword('')
     router.refresh()

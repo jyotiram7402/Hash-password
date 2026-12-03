@@ -216,7 +216,6 @@ export function UnlockScreen({
             onChange={(event) => setPassword(event.target.value)}
             onKeyUp={(event) => setCapsLock(event.getModifierState('CapsLock'))}
             onKeyDown={(event) => setCapsLock(event.getModifierState('CapsLock'))}
-            autoComplete="off"
             autoFocus
             required
             invalid={Boolean(error)}

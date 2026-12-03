@@ -35,7 +35,9 @@ export function AccountSection() {
     postSessionMessage({ type: 'signout' })
     try {
       const supabase = createClient()
-      await supabase.auth.signOut(everywhere ? { scope: 'global' } : undefined)
+      // The default scope is global: "Sign out" would otherwise end every
+      // session on every device, which is what the other button is for.
+      await supabase.auth.signOut({ scope: everywhere ? 'global' : 'local' })
     } catch {
       // Already gone, or offline. The local lock is what protects the data.
     }

@@ -27,6 +27,9 @@ export function randomInt(maxExclusive: number): number {
 
 /** Draw `count` uniform integers in [0, maxExclusive) in as few calls as possible. */
 export function randomInts(count: number, maxExclusive: number): number[] {
+  if (!Number.isInteger(maxExclusive) || maxExclusive <= 0) {
+    throw new Error('randomInts needs a positive integer bound')
+  }
   if (count <= 0) return []
   const range = 2 ** 32
   const limit = range - (range % maxExclusive)

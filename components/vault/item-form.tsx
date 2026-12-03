@@ -571,7 +571,6 @@ export function ItemForm({
                   onChange={(event) => update('cvv', event.target.value.replace(/\D/g, ''))}
                   maxLength={LIMITS.cvv}
                   inputMode="numeric"
-                  autoComplete="off"
                 />
               </Field>
               <Field id="form-pin" label="PIN" optional>
@@ -581,7 +580,6 @@ export function ItemForm({
                   onChange={(event) => update('pin', event.target.value.replace(/\D/g, ''))}
                   maxLength={LIMITS.pin}
                   inputMode="numeric"
-                  autoComplete="off"
                 />
               </Field>
             </div>
@@ -728,7 +726,7 @@ export function ItemForm({
                       }
                       maxLength={LIMITS.fieldValue}
                       type={field.hidden ? 'password' : 'text'}
-                      autoComplete="off"
+                      autoComplete={field.hidden ? 'new-password' : 'off'}
                       secret
                     />
                   </label>

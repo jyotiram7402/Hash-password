@@ -37,8 +37,9 @@ async function fetchRange(prefix: string, signal: AbortSignal): Promise<Map<stri
   let response: Response
   try {
     // Add-Padding makes every response a similar size, so the length of the
-    // reply can't hint at the prefix. A few proxies reject the header, so we
-    // retry once without it.
+    // reply can't hint at the prefix. There is deliberately no retry without
+    // it: a failed first attempt would then hand anyone on the network path
+    // exactly the unpadded reply the header exists to prevent.
     response = await fetch(`${RANGE_URL}${prefix}`, {
       headers: { 'Add-Padding': 'true' },
       signal,
@@ -46,11 +47,7 @@ async function fetchRange(prefix: string, signal: AbortSignal): Promise<Map<stri
     })
   } catch (error) {
     if (signal.aborted) throw error
-    try {
-      response = await fetch(`${RANGE_URL}${prefix}`, { signal, cache: 'no-store' })
-    } catch {
-      throw new BreachScanError()
-    }
+    throw new BreachScanError()
   }
 
   if (!response.ok) throw new BreachScanError()

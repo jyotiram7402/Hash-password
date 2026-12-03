@@ -5,7 +5,9 @@ import { ArrowLeft, KeyRound } from 'lucide-react'
 import { TAP_TARGET, cn, focusFirstInvalid, nextTwoFrames, sleep } from '@/lib/utils'
 import { toBase64 } from '@/lib/crypto/bytes'
 import { KDF_DEFAULTS, recoveryVaultKeyAad, vaultKeyAad } from '@/lib/crypto/constants'
+import { decryptItem } from '@/lib/crypto/items'
 import {
+  KeyMismatchError,
   deriveMasterKek,
   deriveRecoveryKek,
   newKdfSalt,
@@ -24,7 +26,7 @@ import {
   masterPasswordProblem,
 } from '@/lib/password/strength'
 import { createClient } from '@/lib/supabase/client'
-import { updateKeyset } from '@/lib/vault/api'
+import { fetchRawSample, updateKeyset } from '@/lib/vault/api'
 import { openVault } from '@/lib/vault/items'
 import { clearUnlockFailures } from '@/lib/vault/auto-lock'
 import { readSettings } from '@/lib/vault/settings'
@@ -138,6 +140,29 @@ export function RecoveryFlow({
         recoveryVaultKeyAad(userId),
         true,
       )
+
+      // The Recovery Key opened recovery_wrapped_key, but nothing yet proves
+      // the key inside is the one the items were encrypted with. The next
+      // step replaces the master wrap with one around THIS key, so if it
+      // were the wrong key the vault would be lost. Decrypt a stored item
+      // first; an empty vault has nothing to check and nothing to lose.
+      const samples = await fetchRawSample(createClient(), userId, 3)
+      if (samples.length > 0) {
+        const opened = await Promise.all(
+          samples.map((row) =>
+            decryptItem(vaultKey, userId, row.id, {
+              ciphertext: row.ciphertext,
+              iv: row.iv,
+              encVersion: row.enc_version,
+            }).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        )
+        if (!opened.some(Boolean)) throw new KeyMismatchError()
+      }
+
       recoveredKeyRef.current = vaultKey
       setRecoveryKey('')
       setDial('idle')
@@ -145,7 +170,7 @@ export function RecoveryFlow({
     } catch (cause) {
       setDial('error')
       setError(
-        cause instanceof InvalidRecoveryKeyError
+        cause instanceof InvalidRecoveryKeyError || cause instanceof KeyMismatchError
           ? cause.message
           : 'That recovery key didn’t work. Check for typos.',
       )

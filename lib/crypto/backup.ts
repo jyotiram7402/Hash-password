@@ -112,7 +112,14 @@ export function parseBackupFile(text: string): BackupFile {
   if (typeof parsed !== 'object' || parsed === null) throw new BackupFormatError()
   const record = parsed as Record<string, unknown>
   if (record.format !== BACKUP_FORMAT) throw new BackupFormatError()
-  if (typeof record.version !== 'number' || record.version > BACKUP_VERSION) {
+  if (
+    typeof record.version !== 'number' ||
+    !Number.isInteger(record.version) ||
+    record.version < 1
+  ) {
+    throw new BackupFormatError()
+  }
+  if (record.version > BACKUP_VERSION) {
     throw new BackupFormatError('This backup was made by a newer version of the app.')
   }
   const kdf = record.kdf

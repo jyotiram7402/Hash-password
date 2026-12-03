@@ -48,14 +48,47 @@ export class WeakKdfParamsError extends Error {
   }
 }
 
-/** Refuse stored parameters below the minimum rather than deriving a weak key. */
+export class UnsupportedKdfParamsError extends Error {
+  constructor() {
+    super('This file asks for more memory or time than this app will spend deriving a key.')
+    this.name = 'UnsupportedKdfParamsError'
+  }
+}
+
+/**
+ * The same ceilings as the database's check constraints on vault_keys. They
+ * matter for backup files, which carry their own parameters: a crafted file
+ * could otherwise ask for gigabytes of memory or thousands of passes.
+ */
+const KDF_MAXIMUMS: KdfParams = {
+  memoryKiB: 1048576,
+  iterations: 50,
+  parallelism: 16,
+}
+
+/**
+ * Refuse stored parameters below the minimum rather than deriving a weak key,
+ * and anything above the ceiling, or not an integer, rather than running it.
+ */
 export function assertKdfParamsAllowed(params: KdfParams): void {
+  const integers =
+    Number.isInteger(params.memoryKiB) &&
+    Number.isInteger(params.iterations) &&
+    Number.isInteger(params.parallelism)
   if (
+    !integers ||
     params.memoryKiB < KDF_MINIMUMS.memoryKiB ||
     params.iterations < KDF_MINIMUMS.iterations ||
     params.parallelism < KDF_MINIMUMS.parallelism
   ) {
     throw new WeakKdfParamsError()
+  }
+  if (
+    params.memoryKiB > KDF_MAXIMUMS.memoryKiB ||
+    params.iterations > KDF_MAXIMUMS.iterations ||
+    params.parallelism > KDF_MAXIMUMS.parallelism
+  ) {
+    throw new UnsupportedKdfParamsError()
   }
 }
 
