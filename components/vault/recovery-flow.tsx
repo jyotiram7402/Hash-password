@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, KeyRound } from 'lucide-react'
 import { TAP_TARGET, cn, focusFirstInvalid, nextTwoFrames, sleep } from '@/lib/utils'
 import { toBase64 } from '@/lib/crypto/bytes'
@@ -27,6 +27,7 @@ import { createClient } from '@/lib/supabase/client'
 import { updateKeyset } from '@/lib/vault/api'
 import { openVault } from '@/lib/vault/items'
 import { clearUnlockFailures } from '@/lib/vault/auto-lock'
+import { readSettings } from '@/lib/vault/settings'
 import type { KeysetRow } from '@/lib/vault/types'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -44,6 +45,15 @@ import { StrengthMeter } from '@/components/vault/strength-meter'
  */
 
 type Step = 'key' | 'password' | 'done'
+
+/**
+ * Between "Open with recovery key" and "Save and unlock" this component holds
+ * an extractable copy of the vault key, and nothing else bounds that window:
+ * auto-lock only runs once the gate is unlocked. So it is bounded here — five
+ * minutes, or the tab being hidden while lock-on-hide is on, the same rule
+ * the open vault follows.
+ */
+const PASSWORD_STEP_WINDOW_MS = 5 * 60_000
 
 export interface RecoveryFlowProps {
   userId: string
@@ -68,14 +78,47 @@ export function RecoveryFlow({
   const [busy, setBusy] = useState(false)
   const [dial, setDial] = useState<DialState>('idle')
 
-  /** Extractable only for the length of this flow, then dropped. */
-  const [recoveredKey, setRecoveredKey] = useState<CryptoKey | null>(null)
+  /**
+   * Extractable only for the length of this flow, then dropped. A ref, not
+   * state: React state is inspectable and ends up in DevTools snapshots.
+   */
+  const recoveredKeyRef = useRef<CryptoKey | null>(null)
+  const savingRef = useRef(false)
 
   const strength = useMemo(
     () => estimateStrength(password, { email: email ?? undefined }),
     [password, email],
   )
   const caution = useMemo(() => masterPasswordCaution(password, email), [password, email])
+
+  const discardRecoveredKey = useCallback((why: 'timeout' | 'hidden') => {
+    if (savingRef.current) return
+    recoveredKeyRef.current = null
+    setPassword('')
+    setConfirm('')
+    setDial('idle')
+    setStep('key')
+    setError(
+      why === 'timeout'
+        ? 'More than five minutes passed, so the vault was closed again. Enter your recovery key once more.'
+        : 'The vault was closed when you switched away. Enter your recovery key once more.',
+    )
+  }, [])
+
+  useEffect(() => {
+    if (step !== 'password') return
+    const timer = window.setTimeout(() => discardRecoveredKey('timeout'), PASSWORD_STEP_WINDOW_MS)
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && readSettings().lockOnHide) {
+        discardRecoveredKey('hidden')
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [step, discardRecoveredKey])
 
   const handleCheckKey = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -95,7 +138,7 @@ export function RecoveryFlow({
         recoveryVaultKeyAad(userId),
         true,
       )
-      setRecoveredKey(vaultKey)
+      recoveredKeyRef.current = vaultKey
       setRecoveryKey('')
       setDial('idle')
       setStep('password')
@@ -115,6 +158,7 @@ export function RecoveryFlow({
   const handleSetPassword = async (event: React.FormEvent) => {
     event.preventDefault()
     const form = event.currentTarget
+    const recoveredKey = recoveredKeyRef.current
     if (!recoveredKey) return
 
     const problem = masterPasswordProblem(password, confirm, email)
@@ -127,6 +171,7 @@ export function RecoveryFlow({
     setBusy(true)
     setError(null)
     setDial('working')
+    savingRef.current = true
     await nextTwoFrames()
 
     try {
@@ -149,7 +194,7 @@ export function RecoveryFlow({
       // Session key is always the non-extractable copy.
       const sessionKey = await unwrapVaultKey(wrapped.wrapped, wrapped.iv, kek, aad, false)
 
-      setRecoveredKey(null)
+      recoveredKeyRef.current = null
       setPassword('')
       setConfirm('')
 
@@ -171,6 +216,7 @@ export function RecoveryFlow({
       await sleep(1400)
       onUnlocked(failed)
     } catch (cause) {
+      savingRef.current = false
       setDial('error')
       setError(
         cause instanceof Error ? cause.message : 'Couldn’t save your new master password.',
