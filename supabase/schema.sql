@@ -27,6 +27,12 @@ create table if not exists public.vault_keys (
   created_at              timestamptz not null default now(),
   updated_at              timestamptz not null default now()
 );
+-- Closed from the moment it exists. Supabase grants anon and authenticated on
+-- every new table in public by default, with Row Level Security off; the full
+-- policies come further down, and this just means a script that stops halfway
+-- never leaves a table readable by anyone holding the publishable key.
+alter table public.vault_keys enable row level security;
+revoke all on table public.vault_keys from anon, authenticated;
 
 -- One row per encrypted item. Everything readable lives inside ciphertext.
 create table if not exists public.vault_items (
@@ -38,6 +44,8 @@ create table if not exists public.vault_items (
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
+alter table public.vault_items enable row level security;
+revoke all on table public.vault_items from anon, authenticated;
 create index if not exists vault_items_user_updated_idx
   on public.vault_items (user_id, updated_at desc);
 
@@ -45,7 +53,7 @@ create index if not exists vault_items_user_updated_idx
 create table if not exists public.vault_passkeys (
   id             uuid primary key default gen_random_uuid(),
   user_id        uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  credential_id  text not null check (char_length(credential_id) between 16 and 1024),
+  credential_id  text not null check (char_length(credential_id) between 16 and 1400),
   prf_salt       text not null check (char_length(prf_salt) between 40 and 64),
   wrapped_key    text not null check (char_length(wrapped_key) between 40 and 200),
   wrapped_key_iv text not null check (char_length(wrapped_key_iv) = 16),
@@ -54,6 +62,15 @@ create table if not exists public.vault_passkeys (
   last_used_at   timestamptz,
   unique (user_id, credential_id)
 );
+alter table public.vault_passkeys enable row level security;
+revoke all on table public.vault_passkeys from anon, authenticated;
+-- WebAuthn allows credential ids of up to 1023 bytes, which is 1364 characters
+-- in base64url; the original cap of 1024 characters was below that. CREATE
+-- TABLE IF NOT EXISTS never changes an existing table, so the cap is re-applied
+-- here for projects that already have one.
+alter table public.vault_passkeys drop constraint if exists vault_passkeys_credential_id_check;
+alter table public.vault_passkeys add constraint vault_passkeys_credential_id_check
+  check (char_length(credential_id) between 16 and 1400);
 
 -- ---------- Helper functions ----------
 
@@ -143,9 +160,18 @@ create trigger vault_items_enforce_limit
 revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys from anon, authenticated;
 grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys to authenticated;
 
+-- Anything created in public later (the SQL editor runs as postgres) starts
+-- closed to anon as well, instead of inheriting Supabase's open default. The
+-- app gives anon nothing, so no existing behaviour depends on it.
+alter default privileges for role postgres in schema public revoke all on tables from anon;
+alter default privileges for role postgres in schema public revoke all on sequences from anon;
+alter default privileges for role postgres in schema public revoke execute on functions from anon;
+
 -- ---------- Row Level Security ----------
--- Owner-only access, plus a restrictive policy: users who enabled two-factor
--- sign-in must have an aal2 session before they can read or write anything.
+-- Owner-only access, plus two restrictive policies: users who enabled
+-- two-factor sign-in must have an aal2 session before they can read or write
+-- anything, and anonymous sign-ins (a dashboard toggle, off by default, which
+-- also carry the authenticated role) are refused outright.
 
 do $$
 declare
@@ -168,6 +194,9 @@ begin
 
     execute format('drop policy if exists mfa_required on public.%I', t);
     execute format('create policy mfa_required on public.%I as restrictive for all to authenticated using ((select private.mfa_requirement_met())) with check ((select private.mfa_requirement_met()))', t);
+
+    execute format('drop policy if exists no_anonymous on public.%I', t);
+    execute format('create policy no_anonymous on public.%I as restrictive for all to authenticated using (coalesce((auth.jwt() ->> ''is_anonymous'')::boolean, false) = false) with check (coalesce((auth.jwt() ->> ''is_anonymous'')::boolean, false) = false)', t);
   end loop;
 end
 $$;
@@ -182,6 +211,8 @@ set search_path = ''
 as $$
 declare
   uid uuid := auth.uid();
+  claims jsonb := coalesce(auth.jwt(), '{}'::jsonb);
+  recent boolean;
 begin
   if uid is null then
     raise exception 'Not signed in';
@@ -189,6 +220,26 @@ begin
   if not private.mfa_requirement_met() then
     raise exception 'Two-factor verification required';
   end if;
+
+  -- A session alone is not enough to erase a sign-in: the token's amr claim
+  -- must show an actual authentication (password, authenticator code, OAuth,
+  -- email link or code) within the last fifteen minutes. The app checks the
+  -- master password first, but that happens in the browser; this is the
+  -- server's own guard against a stolen session or a script. The app shows
+  -- this message and deletes nothing when it arrives.
+  select exists (
+    select 1
+    from jsonb_array_elements(
+      case when jsonb_typeof(claims -> 'amr') = 'array' then claims -> 'amr' else '[]'::jsonb end
+    ) as entry
+    where (entry ->> 'method') in ('password', 'totp', 'oauth', 'otp', 'magiclink', 'recovery', 'webauthn', 'sso/saml')
+      and (entry ->> 'timestamp') ~ '^[0-9]+$'
+      and to_timestamp((entry ->> 'timestamp')::bigint) > now() - interval '15 minutes'
+  ) into recent;
+  if not recent then
+    raise exception 'Sign in again to delete your account';
+  end if;
+
   -- Cascades to vault_keys, vault_items and vault_passkeys.
   delete from auth.users where id = uid;
 end;

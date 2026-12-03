@@ -99,16 +99,33 @@ export function DangerZone() {
       // Shares the lock screen's throttle.
       await unwrapWithMasterPassword(keyset, userId, masterPassword)
 
-      await deleteAllItemRows(supabase, userId)
-      await deleteAllPasskeys(supabase, userId)
-      await deleteKeyset(supabase, userId)
-
-      let accountRemoved = true
+      // The database function erases the sign-in record and everything
+      // cascades from it. It also insists on a sign-in within the last
+      // fifteen minutes, and that refusal arrives BEFORE anything is deleted,
+      // so the person can sign in again and come back with their vault
+      // intact. That is why it runs first and the direct deletes below are
+      // only a fallback; never reorder them.
+      let accountRemoved = false
+      let refusal = ''
       try {
         const { error: rpcError } = await supabase.rpc('delete_my_account')
-        if (rpcError) accountRemoved = false
+        if (rpcError) refusal = rpcError.message || 'failed'
+        else accountRemoved = true
       } catch {
-        accountRemoved = false
+        refusal = 'failed'
+      }
+      if (/sign in again/i.test(refusal)) {
+        throw new Error(
+          'Sign out, sign in again, and then delete your account. Nothing has been deleted.',
+        )
+      }
+      if (!accountRemoved) {
+        // The function is missing, or refused for another reason: erase the
+        // vault rows directly so no ciphertext is left behind, and say that
+        // the sign-in itself remains.
+        await deleteAllItemRows(supabase, userId)
+        await deleteAllPasskeys(supabase, userId)
+        await deleteKeyset(supabase, userId)
       }
 
       lock('signout')
