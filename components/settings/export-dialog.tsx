@@ -183,7 +183,6 @@ export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => 
                 id="export-backup-master"
                 value={masterPassword}
                 onChange={(event) => setMasterPassword(event.target.value)}
-                autoComplete="off"
                 autoFocus
               />
             </Field>
@@ -225,7 +224,6 @@ export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => 
                 id="export-master"
                 value={masterPassword}
                 onChange={(event) => setMasterPassword(event.target.value)}
-                autoComplete="off"
                 autoFocus
               />
             </Field>

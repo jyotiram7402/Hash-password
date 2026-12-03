@@ -232,7 +232,6 @@ export function DangerZone() {
               id="clear-master"
               value={masterPassword}
               onChange={(event) => setMasterPassword(event.target.value)}
-              autoComplete="off"
             />
           </Field>
           <Field id="clear-confirm" label="Type DELETE to confirm" error={error}>
@@ -285,7 +284,6 @@ export function DangerZone() {
               id="delete-master"
               value={masterPassword}
               onChange={(event) => setMasterPassword(event.target.value)}
-              autoComplete="off"
             />
           </Field>
           <Field id="delete-confirm" label="Type DELETE to confirm" error={error}>

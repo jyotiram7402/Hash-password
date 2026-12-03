@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { SUPABASE_KEY, SUPABASE_URL, isSupabaseConfigured } from '@/lib/env'
+import { AUTH_COOKIE_OPTIONS } from '@/lib/supabase/cookie-options'
 
 export async function updateSession(
   request: NextRequest,
@@ -17,6 +18,7 @@ export async function updateSession(
   if (!isSupabaseConfigured) return { response, userId: null as string | null }
 
   const supabase = createServerClient(SUPABASE_URL, SUPABASE_KEY, {
+    cookieOptions: AUTH_COOKIE_OPTIONS,
     cookies: {
       getAll() {
         return request.cookies.getAll()

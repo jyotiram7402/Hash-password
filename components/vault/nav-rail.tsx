@@ -80,8 +80,15 @@ export function NavRail({
    * still have to navigate for real.
    */
   const chooseFilter = (key: string) => {
-    if (onItemsPage) setFilter(key)
-    else router.push(viewHref({ filter: key }))
+    if (onItemsPage) {
+      setFilter(key)
+      return
+    }
+    // Set the store first, then navigate: a tag filter never appears in the
+    // URL (tags are vault plaintext), so the items page adopts it from the
+    // store when it mounts; the other filters travel in the URL as before.
+    setFilter(key)
+    router.push(viewHref({ filter: key }))
   }
 
   const categories = usedCategories(items)

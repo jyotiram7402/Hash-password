@@ -55,10 +55,23 @@ export function parseViewSearch(search: string): VaultViewState {
   }
 }
 
+/**
+ * Tag names are plaintext from inside the ciphertext, and the address bar is
+ * written to browser history, which is often synced to other computers. So a
+ * tag filter lives in this store only and never reaches the URL. Types and
+ * categories are fixed vocabularies and item ids are random UUIDs; those are
+ * fine to show.
+ */
+function isTagFilter(filter: string): boolean {
+  return filter.startsWith('tag:')
+}
+
 /** Only non-default values reach the address bar, so `/vault` stays clean. */
 export function toViewSearch(state: VaultViewState): string {
   const params = new URLSearchParams()
-  if (state.filter && state.filter !== 'all') params.set('filter', state.filter)
+  if (state.filter && state.filter !== 'all' && !isTagFilter(state.filter)) {
+    params.set('filter', state.filter)
+  }
   if (state.item) params.set('item', state.item)
   if (state.create) params.set('new', state.create)
   if (state.edit) params.set('edit', '1')
@@ -98,11 +111,25 @@ function commit(next: VaultViewState): void {
   listeners.forEach((listener) => listener())
 }
 
+function sameView(a: VaultViewState, b: VaultViewState): boolean {
+  return (
+    a.filter === b.filter &&
+    a.item === b.item &&
+    a.create === b.create &&
+    a.edit === b.edit &&
+    a.focusPassword === b.focusPassword &&
+    a.importOpen === b.importOpen
+  )
+}
+
 /** Adopt whatever the address bar says: on mount, and on back/forward. */
 export function syncViewFromLocation(): void {
   if (typeof window === 'undefined') return
   const next = parseViewSearch(window.location.search)
-  if (toViewSearch(next) === toViewSearch(state)) return
+  // The URL can't carry a tag filter, so one that is active stays active
+  // across back/forward and route changes instead of silently resetting.
+  if (next.filter === 'all' && isTagFilter(state.filter)) next.filter = state.filter
+  if (sameView(next, state)) return
   commit(next)
 }
 
@@ -115,10 +142,17 @@ export function setViewState(
   options: { replace?: boolean } = {},
 ): void {
   const next: VaultViewState = { ...state, ...patch }
-  const search = toViewSearch(next)
-  if (search === toViewSearch(state)) return
+  if (sameView(next, state)) return
 
-  if (typeof window !== 'undefined') {
+  // The address bar is only ours to write while the items page is showing;
+  // from Health or Settings the store is set first and the router then
+  // navigates (see nav-rail.tsx).
+  const search = toViewSearch(next)
+  if (
+    typeof window !== 'undefined' &&
+    window.location.pathname === '/vault' &&
+    search !== toViewSearch(state)
+  ) {
     const url = search ? `/vault?${search}` : '/vault'
     if (options.replace) window.history.replaceState(null, '', url)
     else window.history.pushState(null, '', url)

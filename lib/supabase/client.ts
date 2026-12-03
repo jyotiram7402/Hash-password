@@ -1,5 +1,6 @@
 import { createBrowserClient } from '@supabase/ssr'
 import { SUPABASE_KEY, SUPABASE_URL } from '@/lib/env'
+import { AUTH_COOKIE_OPTIONS } from '@/lib/supabase/cookie-options'
 
 /**
  * Browser Supabase client. `createBrowserClient` already returns a singleton,
@@ -10,7 +11,7 @@ import { SUPABASE_KEY, SUPABASE_URL } from '@/lib/env'
  * server code ever handles vault data.
  */
 export function createClient() {
-  return createBrowserClient(SUPABASE_URL, SUPABASE_KEY)
+  return createBrowserClient(SUPABASE_URL, SUPABASE_KEY, { cookieOptions: AUTH_COOKIE_OPTIONS })
 }
 
 export type SupabaseBrowserClient = ReturnType<typeof createClient>

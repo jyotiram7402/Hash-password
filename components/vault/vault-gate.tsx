@@ -6,7 +6,7 @@ import { CircleAlert, LoaderCircle } from 'lucide-react'
 import { isSupabaseConfigured } from '@/lib/env'
 import { createClient } from '@/lib/supabase/client'
 import { preloadKdf } from '@/lib/crypto/kdf'
-import { fetchKeyset } from '@/lib/vault/api'
+import { SessionExpiredError, VaultRequestError, fetchKeyset } from '@/lib/vault/api'
 import { startAutoLock } from '@/lib/vault/auto-lock'
 import { postSessionMessage, subscribeSession } from '@/lib/vault/broadcast'
 import { readSettings } from '@/lib/vault/settings'
@@ -122,12 +122,16 @@ export function VaultGate({ children }: { children: React.ReactNode }) {
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : ''
       // A dropped connection is by far the most common cause, and the advice
-      // for it is specific, so say that rather than echoing a library message.
+      // for it is specific. Messages from lib/vault/api.ts are the app's own
+      // words and safe to show; anything else is a library message, which is
+      // never echoed (see lib/supabase/auth-errors.ts).
       const networkish = raw === '' || /failed to fetch|networkerror|load failed/i.test(raw)
       setErrorMessage(
         networkish
           ? 'Can’t reach the vault server. Check your connection and try again. If you run this app, your free Supabase project may be paused: restore it from the Supabase dashboard.'
-          : raw,
+          : cause instanceof VaultRequestError || cause instanceof SessionExpiredError
+            ? cause.message
+            : 'Couldn’t check your sign-in. Reload the page and try again, or sign out and back in.',
       )
       setState('error')
     }
@@ -224,7 +228,8 @@ export function VaultGate({ children }: { children: React.ReactNode }) {
     postSessionMessage({ type: 'signout' })
     try {
       const supabase = createClient()
-      await supabase.auth.signOut()
+      // This device only; Settings → "Sign out everywhere" is the global one.
+      await supabase.auth.signOut({ scope: 'local' })
     } catch {
       // Already signed out, or offline. Locking locally is what matters.
     }

@@ -121,13 +121,7 @@ export async function restoreItem(
   userId: string,
   item: VaultItem,
 ): Promise<void> {
-  await insertItemRow(supabase, {
-    id: item.id,
-    user_id: userId,
-    ciphertext: item.encrypted.ciphertext,
-    iv: item.encrypted.iv,
-    enc_version: item.encrypted.encVersion,
-  })
+  await insertItemRow(supabase, toInsertRow(item.id, userId, item.encrypted))
 }
 
 /** Encrypt and insert many payloads, in batches, for import. */

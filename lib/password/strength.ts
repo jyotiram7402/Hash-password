@@ -242,7 +242,9 @@ export function estimateStrength(password: string, context: StrengthContext = {}
     const share = common.length / password.length
     // A common password that makes up most of it leaves almost nothing to guess.
     bits -= common.length * Math.log2(poolSize(password)) * Math.min(share + 0.35, 1)
-    warnings.push(`It contains “${common}”, a very common password.`)
+    // Never quote the fragment: this line sits beside a masked field, in
+    // clear text, and is not covered by the privacy screen.
+    warnings.push('It contains a very common password.')
   }
 
   const run = keyboardRunLength(password)

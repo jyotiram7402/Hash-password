@@ -132,7 +132,6 @@ export function MasterPasswordSection() {
               id="mp-current"
               value={current}
               onChange={(event) => setCurrent(event.target.value)}
-              autoComplete="off"
               autoFocus
               required
             />

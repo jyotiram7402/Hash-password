@@ -28,6 +28,11 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // The app never uses next/image (no remote images, monograms instead of
+  // favicons), so the /_next/image optimiser is switched off rather than left
+  // reachable: it has carried several advisories of its own. The next/og icon
+  // routes are unaffected.
+  images: { unoptimized: true },
   async headers() {
     return [
       {

@@ -79,8 +79,9 @@ export function TwoFactorSection() {
         qrCode: data.totp.qr_code,
         secret: data.totp.secret,
       })
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Couldn’t start two-factor setup.')
+    } catch {
+      // Never a raw library message (lib/supabase/auth-errors.ts).
+      setError('Couldn’t start two-factor setup. Try again in a moment.')
     } finally {
       setBusy(false)
     }
@@ -146,13 +147,14 @@ export function TwoFactorSection() {
           <p className="text-sm text-ink">
             Scan this with your authenticator app, then enter the code it shows.
           </p>
-          {/* A data: URL from Supabase, which is why img-src allows data:. */}
+          {/* A data: URL from Supabase, which is why img-src allows data:. The
+              QR code IS the secret, so it blurs with the privacy screen too. */}
           <img
             src={enrolment.qrCode}
             alt="QR code for setting up your authenticator app"
             width={200}
             height={200}
-            className="rounded-field border border-line bg-white p-2"
+            className="secret rounded-field border border-line bg-white p-2"
           />
           <div className="flex items-center gap-2">
             <code className="mono secret min-w-0 flex-1 rounded-field border border-line bg-bg px-3 py-2 text-sm break-all text-ink">

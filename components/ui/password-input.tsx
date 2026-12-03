@@ -18,7 +18,11 @@ export interface PasswordInputProps
  * A password field with a show/hide toggle.
  *
  * `autoComplete` defaults to "new-password" so browsers don't offer to save
- * vault items into their own password manager.
+ * vault items into their own password manager. Don't override it with "off":
+ * Chromium ignores "off" on a password box, treats it as a sign-in field, and
+ * may autofill the browser's saved account password into a master-password
+ * or CVV box. "new-password" is the value that actually stops autofill. The
+ * one legitimate override is "current-password" on the real sign-in form.
  */
 export function PasswordInput({
   className,

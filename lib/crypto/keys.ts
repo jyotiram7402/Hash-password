@@ -130,17 +130,16 @@ export async function verifyWrappedKey(
 }
 
 /**
- * Confirms that two wrapped copies really hold the same key, so recovering
- * with the Recovery Key can never produce a different vault key.
+ * The Recovery Key opened a wrapped key, but the key inside did not decrypt
+ * the vault's stored items. See the recovery flow: it checks a stored item
+ * before replacing the master wrap, so recovery can never swap the working
+ * wrapper for one around the wrong key.
  */
-export async function assertSameKey(a: CryptoKey, b: CryptoKey): Promise<void> {
-  const iv = randomBytes(IV_BYTES)
-  const probe = utf8Encode(ROUND_TRIP_PROBE)
-  try {
-    const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, a, probe)
-    const opened = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, b, sealed)
-    if (utf8Decode(toBytes(opened)) !== ROUND_TRIP_PROBE) throw new RoundTripError()
-  } catch {
-    throw new RoundTripError()
+export class KeyMismatchError extends Error {
+  constructor() {
+    super(
+      'That recovery key opened a key that doesn’t match this vault’s data, so nothing was changed. If the vault was reset after the Emergency Kit was made, that kit belongs to the old vault.',
+    )
+    this.name = 'KeyMismatchError'
   }
 }

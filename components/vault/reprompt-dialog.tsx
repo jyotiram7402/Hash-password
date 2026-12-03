@@ -111,7 +111,6 @@ export function RepromptHost() {
             id="reprompt-password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            autoComplete="off"
             autoFocus
             required
             invalid={Boolean(error)}
