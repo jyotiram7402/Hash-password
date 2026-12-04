@@ -7,7 +7,8 @@ import type { VaultItem } from '@/lib/vault/types'
 import { Monogram } from '@/components/vault/monogram'
 import { CopyButton } from '@/components/vault/copy-button'
 
-function secondLine(item: VaultItem): string {
+/** The line under an item's title, in the list and on its tile. */
+export function itemSubtitle(item: VaultItem): string {
   if (item.data.type === 'login') {
     return item.data.username || hostOf(item.data.url) || 'No username'
   }
@@ -51,7 +52,7 @@ export function ItemRow({ item, query, selected, onSelect, onToggleFavorite }: I
               ),
             )}
           </span>
-          <span className="secret block truncate text-sm text-ink-muted">{secondLine(item)}</span>
+          <span className="secret block truncate text-sm text-ink-muted">{itemSubtitle(item)}</span>
         </span>
       </button>
 

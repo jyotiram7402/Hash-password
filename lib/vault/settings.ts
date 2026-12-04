@@ -2,15 +2,20 @@
  * Preferences, kept in localStorage under `<STORAGE_PREFIX>-settings`.
  *
  * Nothing here is secret: how long until auto-lock, how long before the
- * clipboard is cleared, and whether the privacy screen is on. Validated every
- * time it is read, because localStorage can hold anything.
+ * clipboard is cleared, whether the privacy screen is on, and whether items
+ * show as tiles or a list. Validated every time it is read, because
+ * localStorage can hold anything.
  */
 
 import { STORAGE_PREFIX } from '@/lib/config'
 
 const STORAGE_KEY = `${STORAGE_PREFIX}-settings`
 
+/** How the items page lays out the vault: a grid of tiles, or a list beside the detail pane. */
+export type ItemLayout = 'grid' | 'list'
+
 export interface VaultSettings {
+  itemLayout: ItemLayout
   autoLockMinutes: number
   /** 0 means "never clear the clipboard". */
   clipboardSeconds: number
@@ -25,6 +30,7 @@ export const AUTO_LOCK_OPTIONS = [1, 5, 15, 30, 60] as const
 export const CLIPBOARD_OPTIONS = [15, 30, 60, 90, 0] as const
 
 export const DEFAULT_SETTINGS: VaultSettings = {
+  itemLayout: 'grid',
   autoLockMinutes: 5,
   clipboardSeconds: 30,
   privacyScreen: true,
@@ -40,7 +46,9 @@ function validate(value: unknown): VaultSettings {
   const privacy = record.privacyScreen
   const reprompt = record.requireMasterToReveal
   const lockOnHide = record.lockOnHide
+  const layout = record.itemLayout
   return {
+    itemLayout: layout === 'grid' || layout === 'list' ? layout : DEFAULT_SETTINGS.itemLayout,
     requireMasterToReveal:
       typeof reprompt === 'boolean' ? reprompt : DEFAULT_SETTINGS.requireMasterToReveal,
     lockOnHide: typeof lockOnHide === 'boolean' ? lockOnHide : DEFAULT_SETTINGS.lockOnHide,
