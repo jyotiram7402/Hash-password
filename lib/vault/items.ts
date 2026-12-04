@@ -2,12 +2,13 @@ import { decryptItem, encryptItem, toInsertRow, toUpdateRow } from '@/lib/crypto
 import type { SupabaseBrowserClient } from '@/lib/supabase/client'
 import {
   fetchAllItemRows,
+  fetchKeyVersion,
   insertItemRow,
   insertItemRows,
   updateItemRow,
 } from '@/lib/vault/api'
 import { buildSearchText } from '@/lib/vault/search'
-import { unlockSession } from '@/lib/vault/store'
+import { getSnapshot, unlockSession } from '@/lib/vault/store'
 import type { EncryptedItemRow, ItemPayload, KeysetRow, VaultItem } from '@/lib/vault/types'
 
 /**
@@ -19,6 +20,34 @@ import type { EncryptedItemRow, ItemPayload, KeysetRow, VaultItem } from '@/lib/
  */
 
 const DECRYPT_BATCH = 50
+
+/**
+ * The keyset changed on another device since this tab unlocked: a new master
+ * password, a new Recovery Key, or a rotated vault key. Writing now could
+ * store an item under a key that no longer opens the vault, so nothing is
+ * written.
+ */
+export class VaultKeyChangedError extends Error {
+  constructor() {
+    super(
+      'Your vault changed on another device (a new master password or a new key). Nothing was saved. Lock the vault and unlock it again to carry on.',
+    )
+    this.name = 'VaultKeyChangedError'
+  }
+}
+
+/**
+ * Checked before every item write. After "Rotate vault key" on another
+ * device, this tab still holds the old key; an item saved with it would be
+ * unreadable for good (and an edit would destroy the item). One small read
+ * per save is the price of never doing that.
+ */
+async function assertKeysetCurrent(supabase: SupabaseBrowserClient, userId: string): Promise<void> {
+  const expected = getSnapshot().keyset?.key_version
+  if (expected === undefined) return
+  const current = await fetchKeyVersion(supabase, userId)
+  if (current !== null && current !== expected) throw new VaultKeyChangedError()
+}
 
 export function toVaultItem(row: EncryptedItemRow, payload: ItemPayload): VaultItem {
   return {
@@ -91,6 +120,7 @@ export async function createItem(
   userId: string,
   payload: ItemPayload,
 ): Promise<VaultItem> {
+  await assertKeysetCurrent(supabase, userId)
   const id = crypto.randomUUID()
   const data = stamped(payload)
   const encrypted = await encryptItem(vaultKey, userId, id, data)
@@ -106,6 +136,7 @@ export async function saveItem(
   payload: ItemPayload,
   createdAt: string,
 ): Promise<VaultItem> {
+  await assertKeysetCurrent(supabase, userId)
   const data = stamped(payload, createdAt)
   const encrypted = await encryptItem(vaultKey, userId, id, data)
   const row = await updateItemRow(supabase, userId, id, toUpdateRow(encrypted))
@@ -121,6 +152,9 @@ export async function restoreItem(
   userId: string,
   item: VaultItem,
 ): Promise<void> {
+  // The stored ciphertext was made with the key of its day: after a rotation
+  // elsewhere it would come back unreadable.
+  await assertKeysetCurrent(supabase, userId)
   await insertItemRow(supabase, toInsertRow(item.id, userId, item.encrypted))
 }
 
@@ -134,6 +168,7 @@ export async function createItemsInBatches(
 ): Promise<VaultItem[]> {
   const batchSize = options.batchSize ?? 100
   const created: VaultItem[] = []
+  await assertKeysetCurrent(supabase, userId)
 
   for (let start = 0; start < payloads.length; start += batchSize) {
     const slice = payloads.slice(start, start + batchSize)

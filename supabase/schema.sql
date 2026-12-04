@@ -64,6 +64,24 @@ create table if not exists public.vault_passkeys (
 );
 alter table public.vault_passkeys enable row level security;
 revoke all on table public.vault_passkeys from anon, authenticated;
+
+-- Staging for "Rotate vault key": every item re-encrypted under the new key is
+-- written here first, in batches, and only commit_vault_rotation() swaps them
+-- into vault_items, in one transaction. If the browser closes halfway, the
+-- live vault is untouched and these rows are simply cleared next time.
+-- source_updated_at is the live row's updated_at when it was read, so the
+-- commit can refuse if anything changed on another device in the meantime.
+create table if not exists public.vault_items_next (
+  id                uuid primary key references public.vault_items (id) on delete cascade,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  ciphertext        text not null check (char_length(ciphertext) between 24 and 400000),
+  iv                text not null check (char_length(iv) = 16),
+  enc_version       smallint not null default 1 check (enc_version >= 1),
+  source_updated_at timestamptz not null,
+  created_at        timestamptz not null default now()
+);
+alter table public.vault_items_next enable row level security;
+revoke all on table public.vault_items_next from anon, authenticated;
 -- WebAuthn allows credential ids of up to 1023 bytes, which is 1364 characters
 -- in base64url; the original cap of 1024 characters was below that. CREATE
 -- TABLE IF NOT EXISTS never changes an existing table, so the cap is re-applied
@@ -117,6 +135,33 @@ begin
 end;
 $$;
 
+-- The same budget for the rotation staging table, which can briefly hold a
+-- second copy of every item.
+create or replace function private.enforce_vault_next_limit()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  used bigint;
+begin
+  if tg_op = 'INSERT' then
+    if (select count(*) from public.vault_items_next where user_id = new.user_id) >= 5000 then
+      raise exception 'Vault item limit reached (5000 items)';
+    end if;
+  end if;
+
+  select coalesce(sum(char_length(ciphertext)), 0) into used
+    from public.vault_items_next
+   where user_id = new.user_id and id <> new.id;
+  if used + char_length(new.ciphertext) > 100000000 then
+    raise exception 'Vault storage limit reached (100 MB)';
+  end if;
+
+  return new;
+end;
+$$;
+
 -- True when the user has no verified MFA factor, or has one and this session is aal2.
 create or replace function private.mfa_requirement_met()
 returns boolean
@@ -155,10 +200,15 @@ create trigger vault_items_enforce_limit
   before insert or update of ciphertext on public.vault_items
   for each row execute function private.enforce_vault_item_limit();
 
+drop trigger if exists vault_items_next_enforce_limit on public.vault_items_next;
+create trigger vault_items_next_enforce_limit
+  before insert or update of ciphertext on public.vault_items_next
+  for each row execute function private.enforce_vault_next_limit();
+
 -- ---------- Privileges ----------
 
-revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys from anon, authenticated;
-grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys to authenticated;
+revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next from anon, authenticated;
+grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next to authenticated;
 
 -- Anything created in public later (the SQL editor runs as postgres) starts
 -- closed to anon as well, instead of inheriting Supabase's open default. The
@@ -177,7 +227,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['vault_keys', 'vault_items', 'vault_passkeys'] loop
+  foreach t in array array['vault_keys', 'vault_items', 'vault_passkeys', 'vault_items_next'] loop
     execute format('alter table public.%I enable row level security', t);
 
     execute format('drop policy if exists owner_select on public.%I', t);
@@ -247,6 +297,101 @@ $$;
 
 revoke all on function public.delete_my_account() from public, anon;
 grant execute on function public.delete_my_account() to authenticated;
+
+-- ---------- Rotate vault key (Settings → Encryption key) ----------
+
+-- Swaps every staged item into vault_items and installs the new keyset, all
+-- in one transaction, or changes nothing. SECURITY INVOKER on purpose: every
+-- statement runs as the caller, under the same Row Level Security as the app
+-- (owner-only, two-factor, no anonymous), so this can only ever touch the
+-- caller's own rows. It refuses unless:
+--   * the keyset is still at the version the browser read (another device
+--     can't have changed the master password or rotated meanwhile; the row is
+--     locked for the rest of the transaction);
+--   * every live item has exactly one staged copy and nothing extra;
+--   * no live item changed since it was read for re-encryption.
+-- Quick-unlock wrappers hold the old key, so they are removed; the staging
+-- rows are cleared. Returns the new key_version.
+create or replace function public.commit_vault_rotation(
+  expected_key_version integer,
+  new_kdf_salt text,
+  new_kdf_memory_kib integer,
+  new_kdf_iterations integer,
+  new_kdf_parallelism integer,
+  new_wrapped_key text,
+  new_wrapped_key_iv text,
+  new_recovery_wrapped_key text,
+  new_recovery_wrapped_key_iv text
+)
+returns integer
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  uid uuid := auth.uid();
+  live_count integer;
+  staged_count integer;
+  matched_count integer;
+  stale_count integer;
+  next_version integer;
+begin
+  if uid is null then
+    raise exception 'Not signed in';
+  end if;
+
+  perform 1
+    from public.vault_keys
+   where user_id = uid and key_version = expected_key_version
+     for update;
+  if not found then
+    raise exception 'Vault changed on another device';
+  end if;
+
+  select count(*) into live_count from public.vault_items where user_id = uid;
+  select count(*) into staged_count from public.vault_items_next where user_id = uid;
+  select count(*), count(*) filter (where i.updated_at is distinct from n.source_updated_at)
+    into matched_count, stale_count
+    from public.vault_items i
+    join public.vault_items_next n on n.id = i.id and n.user_id = i.user_id
+   where i.user_id = uid;
+
+  if live_count <> staged_count or staged_count <> matched_count then
+    raise exception 'Rotation incomplete: % items, % re-encrypted', live_count, matched_count;
+  end if;
+  if stale_count > 0 then
+    raise exception 'Vault changed during rotation';
+  end if;
+
+  update public.vault_items i
+     set ciphertext = n.ciphertext,
+         iv = n.iv,
+         enc_version = n.enc_version
+    from public.vault_items_next n
+   where n.id = i.id and n.user_id = uid and i.user_id = uid;
+
+  update public.vault_keys
+     set kdf_salt = new_kdf_salt,
+         kdf_memory_kib = new_kdf_memory_kib,
+         kdf_iterations = new_kdf_iterations,
+         kdf_parallelism = new_kdf_parallelism,
+         wrapped_key = new_wrapped_key,
+         wrapped_key_iv = new_wrapped_key_iv,
+         recovery_wrapped_key = new_recovery_wrapped_key,
+         recovery_wrapped_key_iv = new_recovery_wrapped_key_iv,
+         key_version = expected_key_version + 1
+   where user_id = uid and key_version = expected_key_version
+  returning key_version into next_version;
+
+  delete from public.vault_items_next where user_id = uid;
+  delete from public.vault_passkeys where user_id = uid;
+
+  return next_version;
+end;
+$$;
+
+revoke all on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text) from public, anon;
+grant execute on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text) to authenticated;
 
 -- ---------- Signed-in devices (Settings → Signed-in devices) ----------
 

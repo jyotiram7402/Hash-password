@@ -115,6 +115,35 @@ export function toInsertRow(
   }
 }
 
+/**
+ * A row for the rotation staging table, `vault_items_next`: the same item id,
+ * re-encrypted under the new key, plus the `updated_at` the live row had when
+ * it was read, so the commit can refuse if it has changed since. Like the two
+ * builders around it, nothing readable may ever be added here.
+ */
+export function toNextRow(
+  id: string,
+  userId: string,
+  encrypted: EncryptedPayload,
+  sourceUpdatedAt: string,
+): {
+  id: string
+  user_id: string
+  ciphertext: string
+  iv: string
+  enc_version: number
+  source_updated_at: string
+} {
+  return {
+    id,
+    user_id: userId,
+    ciphertext: encrypted.ciphertext,
+    iv: encrypted.iv,
+    enc_version: encrypted.encVersion,
+    source_updated_at: sourceUpdatedAt,
+  }
+}
+
 export function toUpdateRow(encrypted: EncryptedPayload): {
   ciphertext: string
   iv: string

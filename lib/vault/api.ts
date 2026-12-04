@@ -62,6 +62,20 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
   ) {
     throw new VaultRequestError(NETWORK_MESSAGE)
   }
+  // commit_vault_rotation() refusals: in every case nothing was changed.
+  if (message.includes('vault changed on another device')) {
+    throw new VaultConflictError()
+  }
+  if (message.includes('vault changed during rotation')) {
+    throw new VaultRequestError(
+      'Something in your vault changed on another device while it was being re-encrypted. Nothing was changed. Try again.',
+    )
+  }
+  if (message.includes('rotation incomplete')) {
+    throw new VaultRequestError(
+      'Not every item was re-encrypted in time, so nothing was changed. Try again.',
+    )
+  }
   if (message.includes('item limit reached')) {
     throw new VaultRequestError('This vault has reached its limit of 5000 items.')
   }
@@ -96,6 +110,26 @@ function asRow<T>(data: unknown): T | null {
 }
 
 // ---------------------------------------------------------------- keyset ----
+
+/**
+ * Just the keyset's version, for the check before every item write: a write
+ * encrypted with a key that has since been rotated would be unreadable.
+ * Null when there is no keyset row.
+ */
+export async function fetchKeyVersion(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+): Promise<number | null> {
+  const { data, error } = await supabase
+    .from('vault_keys')
+    .select('key_version')
+    .eq('user_id', userId)
+    .maybeSingle()
+
+  if (error) throwVaultError(error, 'Couldn’t check your vault settings.')
+  const row = asRow<{ key_version: number }>(data)
+  return row ? row.key_version : null
+}
 
 /**
  * The user's keyset, or null when they have none yet.
@@ -364,6 +398,71 @@ export async function deleteAllPasskeys(
 ): Promise<void> {
   const { error } = await supabase.from('vault_passkeys').delete().eq('user_id', userId)
   if (error) throwVaultError(error, 'Couldn’t remove your quick-unlock devices.')
+}
+
+// -------------------------------------------------------------- rotation ----
+
+/** A staged, re-encrypted item: built only by `toNextRow` in lib/crypto/items.ts. */
+export interface NextItemInsert {
+  id: string
+  user_id: string
+  ciphertext: string
+  iv: string
+  enc_version: number
+  source_updated_at: string
+}
+
+/** Empty the rotation staging table, e.g. what an interrupted attempt left. */
+export async function clearNextItemRows(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+): Promise<void> {
+  const { error } = await supabase.from('vault_items_next').delete().eq('user_id', userId)
+  if (error) throwVaultError(error, 'Couldn’t prepare the re-encryption.')
+}
+
+export async function insertNextItemRows(
+  supabase: SupabaseBrowserClient,
+  rows: readonly NextItemInsert[],
+): Promise<void> {
+  if (rows.length === 0) return
+  const { error } = await supabase.from('vault_items_next').insert([...rows])
+  if (error) throwVaultError(error, 'Couldn’t upload the re-encrypted items.')
+}
+
+export interface RotationKeyset {
+  kdf_salt: string
+  kdf_memory_kib: number
+  kdf_iterations: number
+  kdf_parallelism: number
+  wrapped_key: string
+  wrapped_key_iv: string
+  recovery_wrapped_key: string
+  recovery_wrapped_key_iv: string
+}
+
+/** Swap the staged items and the new keyset in, in one transaction. Returns the new key_version. */
+export async function commitVaultRotation(
+  supabase: SupabaseBrowserClient,
+  expectedKeyVersion: number,
+  keyset: RotationKeyset,
+): Promise<number> {
+  const { data, error } = await supabase.rpc('commit_vault_rotation', {
+    expected_key_version: expectedKeyVersion,
+    new_kdf_salt: keyset.kdf_salt,
+    new_kdf_memory_kib: keyset.kdf_memory_kib,
+    new_kdf_iterations: keyset.kdf_iterations,
+    new_kdf_parallelism: keyset.kdf_parallelism,
+    new_wrapped_key: keyset.wrapped_key,
+    new_wrapped_key_iv: keyset.wrapped_key_iv,
+    new_recovery_wrapped_key: keyset.recovery_wrapped_key,
+    new_recovery_wrapped_key_iv: keyset.recovery_wrapped_key_iv,
+  })
+  if (error) throwVaultError(error, 'Couldn’t save the new key. Nothing was changed.')
+  if (typeof data !== 'number') {
+    throw new VaultRequestError('The server didn’t confirm the new key. Reload before doing anything else.')
+  }
+  return data
 }
 
 // -------------------------------------------------------------- sessions ----

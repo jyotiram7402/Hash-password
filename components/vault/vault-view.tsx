@@ -13,7 +13,12 @@ import {
 import { useRouter } from 'next/navigation'
 import { Plus } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
-import { SessionExpiredError, deleteItemRow, fetchAllItemRows } from '@/lib/vault/api'
+import {
+  SessionExpiredError,
+  deleteItemRow,
+  fetchAllItemRows,
+  fetchKeyVersion,
+} from '@/lib/vault/api'
 import { createItem, mergeRows, restoreItem, saveItem } from '@/lib/vault/items'
 import {
   ALL_FILTER,
@@ -32,7 +37,9 @@ import {
   type ItemLayout,
 } from '@/lib/vault/settings'
 import {
+  getSnapshot,
   getVaultKey,
+  lock,
   markSynced,
   removeItem,
   replaceItems,
@@ -210,6 +217,20 @@ export function VaultView() {
     if (!userId) return
     try {
       const supabase = createClient()
+
+      // A new master password, Recovery Key or vault key elsewhere bumps the
+      // keyset's version. After a key rotation this tab's key can't read the
+      // re-encrypted rows (they would all vanish from the list) and anything
+      // it saved would be unreadable, so lock: the next unlock uses the new
+      // keyset. After a password change, locking is merely cautious.
+      const latestVersion = await fetchKeyVersion(supabase, userId)
+      const currentVersion = getSnapshot().keyset?.key_version
+      if (latestVersion !== null && currentVersion !== undefined && latestVersion !== currentVersion) {
+        lock('remote')
+        toast({ message: 'Your vault changed on another device. Unlock it again to carry on.' })
+        return
+      }
+
       const rows = await fetchAllItemRows(supabase, userId)
       const merged = await mergeRows(getVaultKey(), userId, rows, items)
       replaceItems(merged.items)
@@ -221,7 +242,7 @@ export function VaultView() {
       // A failed background refresh is not worth interrupting anyone over.
       markSynced()
     }
-  }, [items, router, userId])
+  }, [items, router, toast, userId])
 
   useEffect(() => {
     const maybeSync = () => {
