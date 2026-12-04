@@ -35,6 +35,8 @@ alter table public.vault_keys enable row level security;
 revoke all on table public.vault_keys from anon, authenticated;
 
 -- One row per encrypted item. Everything readable lives inside ciphertext.
+-- (id, user_id) is unique as well as id alone, so the rotation staging table
+-- can point at an item AND its owner together (see vault_items_next).
 create table if not exists public.vault_items (
   id          uuid primary key default gen_random_uuid(),
   user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
@@ -42,12 +44,27 @@ create table if not exists public.vault_items (
   iv          text not null check (char_length(iv) = 16),
   enc_version smallint not null default 1 check (enc_version >= 1),
   created_at  timestamptz not null default now(),
-  updated_at  timestamptz not null default now()
+  updated_at  timestamptz not null default now(),
+  constraint vault_items_id_user_id_key unique (id, user_id)
 );
 alter table public.vault_items enable row level security;
 revoke all on table public.vault_items from anon, authenticated;
 create index if not exists vault_items_user_updated_idx
   on public.vault_items (user_id, updated_at desc);
+-- Projects created before the pair was unique. Added only when missing: the
+-- staging table's foreign key depends on it, so it can't be dropped and made
+-- again on every run.
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conrelid = 'public.vault_items'::regclass
+       and conname = 'vault_items_id_user_id_key'
+  ) then
+    alter table public.vault_items add constraint vault_items_id_user_id_key unique (id, user_id);
+  end if;
+end
+$$;
 
 -- Optional passkey quick-unlock wrappers (one per enrolled device).
 create table if not exists public.vault_passkeys (
@@ -71,17 +88,50 @@ revoke all on table public.vault_passkeys from anon, authenticated;
 -- live vault is untouched and these rows are simply cleared next time.
 -- source_updated_at is the live row's updated_at when it was read, so the
 -- commit can refuse if anything changed on another device in the meantime.
+--
+-- attempt_id is a random id for one run of the rotation, which seals all its
+-- rows under one new key. The commit takes only its own attempt's rows, so two
+-- rotations running at once (two tabs, or a phone and a laptop) can never mix
+-- items sealed under two different keys: each can only fail.
+--
+-- The key and the foreign key both include user_id. With the item id alone,
+-- another account that knew your item ids (a former emergency contact, say)
+-- could stage rows under them and block your rotation for good: foreign keys
+-- are checked without Row Level Security, and your clean-up can't see their
+-- rows. Now a staged row must match an item of the same owner.
+--
+-- Nothing updates a staged row (there is no update privilege), and created_at
+-- is always the server's clock: rows over an hour old are deleted
+-- (private.expire_vault_next), so the table never becomes a second store.
 create table if not exists public.vault_items_next (
-  id                uuid primary key references public.vault_items (id) on delete cascade,
+  id                uuid not null,
   user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  attempt_id        uuid not null,
   ciphertext        text not null check (char_length(ciphertext) between 24 and 400000),
   iv                text not null check (char_length(iv) = 16),
   enc_version       smallint not null default 1 check (enc_version >= 1),
   source_updated_at timestamptz not null,
-  created_at        timestamptz not null default now()
+  created_at        timestamptz not null default now(),
+  constraint vault_items_next_pkey primary key (user_id, id),
+  constraint vault_items_next_item_fkey foreign key (id, user_id)
+    references public.vault_items (id, user_id) on delete cascade
 );
 alter table public.vault_items_next enable row level security;
 revoke all on table public.vault_items_next from anon, authenticated;
+-- Projects created before attempt ids. Staged rows only matter for the
+-- minutes a rotation takes, and rows without an attempt could never be
+-- committed now, so they go; then the keys are rebuilt around user_id.
+alter table public.vault_items_next add column if not exists attempt_id uuid;
+delete from public.vault_items_next where attempt_id is null;
+alter table public.vault_items_next alter column attempt_id set not null;
+alter table public.vault_items_next drop constraint if exists vault_items_next_id_fkey;
+alter table public.vault_items_next drop constraint if exists vault_items_next_item_fkey;
+alter table public.vault_items_next drop constraint if exists vault_items_next_pkey;
+alter table public.vault_items_next add constraint vault_items_next_pkey primary key (user_id, id);
+alter table public.vault_items_next add constraint vault_items_next_item_fkey
+  foreign key (id, user_id) references public.vault_items (id, user_id) on delete cascade;
+create index if not exists vault_items_next_created_idx
+  on public.vault_items_next (created_at);
 
 -- Share links: one item's chosen fields, sealed under a key that exists only in
 -- the link's fragment (never sent to any server). The owner creates, lists
@@ -167,6 +217,19 @@ $$;
 -- huge one. The byte budget is checked on insert and on every change to
 -- ciphertext. The function runs as the caller, under Row Level Security, so
 -- it only ever sees that user's own rows.
+--
+-- Sizes are octet_length, which reads a stored value's length without
+-- unpacking it (char_length has to decompress every large value it measures);
+-- ciphertext is base64, so the two are the same number.
+--
+-- The rotation swap rewrites every item in one statement, and measuring the
+-- whole vault again for each row made it grow with the square of the vault:
+-- a few thousand items ran past the statement timeout. commit_vault_rotation()
+-- therefore checks the budget once and sets a flag for the swap statement
+-- alone, local to its transaction. A client can't set it: set_config isn't
+-- callable through the API, and the commit turns the flag off again straight
+-- after the swap. (The flag is tijori.*, the app's first name, because an
+-- extension can reserve a prefix, and Supabase ships one called Vault.)
 create or replace function private.enforce_vault_item_limit()
 returns trigger
 language plpgsql
@@ -175,16 +238,20 @@ as $$
 declare
   used bigint;
 begin
+  if tg_op = 'UPDATE' and coalesce(current_setting('tijori.rotation_swap', true), '') = 'on' then
+    return new;
+  end if;
+
   if tg_op = 'INSERT' then
     if (select count(*) from public.vault_items where user_id = new.user_id) >= 5000 then
       raise exception 'Vault item limit reached (5000 items)';
     end if;
   end if;
 
-  select coalesce(sum(char_length(ciphertext)), 0) into used
+  select coalesce(sum(octet_length(ciphertext)), 0) into used
     from public.vault_items
    where user_id = new.user_id and id <> new.id;
-  if used + char_length(new.ciphertext) > 100000000 then
+  if used + octet_length(new.ciphertext) > 100000000 then
     raise exception 'Vault storage limit reached (100 MB)';
   end if;
 
@@ -193,7 +260,9 @@ end;
 $$;
 
 -- The same budget for the rotation staging table, which can briefly hold a
--- second copy of every item.
+-- second copy of every item. Rows are only ever inserted, and each one gets
+-- the server's clock as created_at, whatever the browser sent, so nobody can
+-- date a row into the future to dodge the expiry below.
 create or replace function private.enforce_vault_next_limit()
 returns trigger
 language plpgsql
@@ -202,20 +271,39 @@ as $$
 declare
   used bigint;
 begin
-  if tg_op = 'INSERT' then
-    if (select count(*) from public.vault_items_next where user_id = new.user_id) >= 5000 then
-      raise exception 'Vault item limit reached (5000 items)';
-    end if;
+  new.created_at := now();
+
+  if (select count(*) from public.vault_items_next where user_id = new.user_id) >= 5000 then
+    raise exception 'Vault item limit reached (5000 items)';
   end if;
 
-  select coalesce(sum(char_length(ciphertext)), 0) into used
+  select coalesce(sum(octet_length(ciphertext)), 0) into used
     from public.vault_items_next
-   where user_id = new.user_id and id <> new.id;
-  if used + char_length(new.ciphertext) > 100000000 then
+   where user_id = new.user_id;
+  if used + octet_length(new.ciphertext) > 100000000 then
     raise exception 'Vault storage limit reached (100 MB)';
   end if;
 
   return new;
+end;
+$$;
+
+-- Staged rows matter only for the minutes a rotation takes. Anything over an
+-- hour old belongs to an attempt that was abandoned (a closed tab, a lost
+-- connection), so every upload deletes those, for every account: otherwise
+-- one account could keep a second 100 MB here for good. Definer rights,
+-- because Row Level Security hides other accounts' rows; it takes no input
+-- and deletes by age alone. A rotation that really took over an hour loses
+-- its oldest rows, and its commit then refuses: nothing live changes.
+create or replace function private.expire_vault_next()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.vault_items_next where created_at < now() - interval '1 hour';
+  return null;
 end;
 $$;
 
@@ -280,8 +368,13 @@ create trigger vault_items_enforce_limit
 
 drop trigger if exists vault_items_next_enforce_limit on public.vault_items_next;
 create trigger vault_items_next_enforce_limit
-  before insert or update of ciphertext on public.vault_items_next
+  before insert on public.vault_items_next
   for each row execute function private.enforce_vault_next_limit();
+
+drop trigger if exists vault_items_next_expire on public.vault_items_next;
+create trigger vault_items_next_expire
+  after insert on public.vault_items_next
+  for each statement execute function private.expire_vault_next();
 
 drop trigger if exists vault_shares_rules on public.vault_shares;
 create trigger vault_shares_rules
@@ -291,7 +384,11 @@ create trigger vault_shares_rules
 -- ---------- Privileges ----------
 
 revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next, public.vault_shares from anon, authenticated;
-grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next to authenticated;
+grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys to authenticated;
+-- No update on staged rows: the app only inserts and clears them, and with no
+-- update nobody can rewrite one after the commit has counted it, or move its
+-- created_at to dodge the hourly expiry.
+grant select, insert, delete on table public.vault_items_next to authenticated;
 -- No update on share links: views and expiry change only through open_share().
 grant select, insert, delete on table public.vault_shares to authenticated;
 revoke all on table public.vault_identities, public.emergency_grants from anon, authenticated;
@@ -396,11 +493,17 @@ grant execute on function public.delete_my_account() to authenticated;
 --   * the keyset is still at the version the browser read (another device
 --     can't have changed the master password or rotated meanwhile; the row is
 --     locked for the rest of the transaction);
---   * every live item has exactly one staged copy and nothing extra;
---   * no live item changed since it was read for re-encryption.
+--   * every live item has exactly one staged copy from THIS attempt
+--     (rotation_attempt) and nothing extra: rows another tab or device staged
+--     under a different new key are never mixed in;
+--   * no live item changed since it was read for re-encryption;
+--   * the staged copies fit the 100 MB budget, checked once here instead of
+--     row by row during the swap (see enforce_vault_item_limit);
+--   * the swap rewrote every live item exactly once, and no item appeared
+--     meanwhile: one left out would stay under the old key.
 -- Quick-unlock wrappers hold the old key, so they are removed; the staging
--- rows are cleared. The emergency-access private key (sealed with the vault
--- key) is re-sealed with the new one when the browser sends it; when it
+-- rows are cleared, every attempt's. The emergency-access private key (sealed
+-- with the vault key) is re-sealed with the new one when the browser sends it; when it
 -- doesn't (an older tab, or a key that could no longer be opened), the key
 -- pair is deleted, because nothing could ever open it again. Every trusted
 -- contact this person had confirmed goes back to "accepted": their wrapped
@@ -446,12 +549,16 @@ $$;
 revoke all on function private.ea_after_rotation(boolean) from public;
 grant execute on function private.ea_after_rotation(boolean) to authenticated;
 
--- The first version took nine arguments; a second signature would make every
--- call ambiguous, so it goes before the new one is made.
+-- Earlier versions took nine and then eleven arguments. A second signature
+-- would make calls ambiguous, and the eleven-argument one, with no attempt id,
+-- could still commit a mix of two attempts' rows, so both go before the new
+-- one is made.
 drop function if exists public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text);
+drop function if exists public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text, text, text);
 
 create or replace function public.commit_vault_rotation(
   expected_key_version integer,
+  rotation_attempt uuid,
   new_kdf_salt text,
   new_kdf_memory_kib integer,
   new_kdf_iterations integer,
@@ -472,12 +579,17 @@ declare
   uid uuid := auth.uid();
   live_count integer;
   staged_count integer;
+  staged_bytes bigint;
   matched_count integer;
   stale_count integer;
+  swapped integer;
   next_version integer;
 begin
   if uid is null then
     raise exception 'Not signed in';
+  end if;
+  if rotation_attempt is null then
+    raise exception 'Rotation incomplete: no attempt id';
   end if;
 
   perform 1
@@ -489,11 +601,15 @@ begin
   end if;
 
   select count(*) into live_count from public.vault_items where user_id = uid;
-  select count(*) into staged_count from public.vault_items_next where user_id = uid;
+  select count(*), coalesce(sum(octet_length(ciphertext)), 0)
+    into staged_count, staged_bytes
+    from public.vault_items_next
+   where user_id = uid and attempt_id = rotation_attempt;
   select count(*), count(*) filter (where i.updated_at is distinct from n.source_updated_at)
     into matched_count, stale_count
     from public.vault_items i
-    join public.vault_items_next n on n.id = i.id and n.user_id = i.user_id
+    join public.vault_items_next n
+      on n.id = i.id and n.user_id = i.user_id and n.attempt_id = rotation_attempt
    where i.user_id = uid;
 
   if live_count <> staged_count or staged_count <> matched_count then
@@ -502,13 +618,30 @@ begin
   if stale_count > 0 then
     raise exception 'Vault changed during rotation';
   end if;
+  -- After the swap every item holds its staged copy, so this is the vault's
+  -- size from then on.
+  if staged_bytes > 100000000 then
+    raise exception 'Vault storage limit reached (100 MB)';
+  end if;
 
+  perform set_config('tijori.rotation_swap', 'on', true);
   update public.vault_items i
      set ciphertext = n.ciphertext,
          iv = n.iv,
          enc_version = n.enc_version
     from public.vault_items_next n
-   where n.id = i.id and n.user_id = uid and i.user_id = uid;
+   where n.id = i.id and n.user_id = uid and n.attempt_id = rotation_attempt and i.user_id = uid;
+  get diagnostics swapped = row_count;
+  perform set_config('tijori.rotation_swap', 'off', true);
+
+  -- Each statement here sees what was committed when it began, so an item
+  -- deleted, staged row cleared or item added between the checks above and
+  -- the swap shows up only now. Any of them would leave an item under the
+  -- old key once the keyset changes, so the whole transaction is undone.
+  if swapped <> live_count
+     or (select count(*) from public.vault_items where user_id = uid) <> swapped then
+    raise exception 'Vault changed during rotation';
+  end if;
 
   update public.vault_keys
      set kdf_salt = new_kdf_salt,
@@ -541,8 +674,8 @@ begin
 end;
 $$;
 
-revoke all on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text, text, text) from public, anon;
-grant execute on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text, text, text) to authenticated;
+revoke all on function public.commit_vault_rotation(integer, uuid, text, integer, integer, integer, text, text, text, text, text, text) from public, anon;
+grant execute on function public.commit_vault_rotation(integer, uuid, text, integer, integer, integer, text, text, text, text, text, text) to authenticated;
 
 -- ---------- Share links (opened by anyone holding the link) ----------
 

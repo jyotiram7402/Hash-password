@@ -123,7 +123,7 @@ One row per open share link: ciphertext under the link's own key (which is not s
 
 ### `vault_items_next`
 
-Empty except during **Rotate vault key**: the re-encrypted copies of the items, waiting to be swapped in by one transaction.
+Empty except during **Rotate vault key**: the re-encrypted copies of the items, waiting to be swapped in by one transaction. Each row also holds the live row's `updated_at` when it was read and a random id for that rotation attempt, so the swap takes only one attempt's rows and refuses if anything changed meanwhile. Rows can't be edited once written, and rows over an hour old are deleted.
 
 ### `vault_identities`
 
