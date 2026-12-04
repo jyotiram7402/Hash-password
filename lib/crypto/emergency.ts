@@ -1,7 +1,8 @@
-import { bytesEqual, fromBase64, toBase64, toBytes, utf8Encode } from '@/lib/crypto/bytes'
+import { bytesEqual, fromBase64, toBase64, toBytes, toHex, utf8Encode } from '@/lib/crypto/bytes'
 import {
   IV_BYTES,
   emergencyKekInfo,
+  emergencyReleaseAad,
   emergencyVaultKeyAad,
   identityKeyAad,
 } from '@/lib/crypto/constants'
@@ -221,6 +222,73 @@ export async function wrapForGrantee(
 
   const ephemeralPublicKey = toBase64(toBytes(await crypto.subtle.exportKey('spki', ephemeral.publicKey)))
   return { wrapped: toBase64(wrapped), iv: toBase64(iv), ephemeralPublicKey }
+}
+
+const RELEASE_TOKEN_BYTES = 32
+
+export interface SealedReleaseToken {
+  /** SHA-256 of the key, in hex: all the server can read. */
+  hash: string
+  /** The key itself, AES-GCM under the grantor's vault key. */
+  sealed: string
+  iv: string
+}
+
+function releaseAad(ids: Pick<GrantIds, 'grantId' | 'grantorId'>): Uint8Array<ArrayBuffer> {
+  return utf8Encode(emergencyReleaseAad(ids.grantId, ids.grantorId))
+}
+
+/**
+ * A grant's release key: random bytes the grantor's browser seals with their
+ * own vault key when confirming a contact. Allowing a request before the
+ * waiting period ends has to present them (ea_respond compares the SHA-256),
+ * so it takes an unlocked vault: a signed-in session on its own, a locked
+ * browser's or a stolen one, can only refuse. Opened again and compared
+ * before it is returned.
+ */
+export async function createReleaseToken(
+  vaultKey: CryptoKey,
+  ids: Pick<GrantIds, 'grantId' | 'grantorId'>,
+): Promise<SealedReleaseToken> {
+  const token = randomBytes(RELEASE_TOKEN_BYTES)
+  try {
+    const iv = randomBytes(IV_BYTES)
+    const aad = releaseAad(ids)
+    const sealed = toBytes(
+      await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, vaultKey, token),
+    )
+    const reopened = toBytes(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, vaultKey, sealed),
+    )
+    const same = bytesEqual(reopened, token)
+    reopened.fill(0)
+    if (!same) throw new Error('The emergency release key didn’t survive sealing.')
+    const hash = toHex(toBytes(await crypto.subtle.digest('SHA-256', token)))
+    return { hash, sealed: toBase64(sealed), iv: toBase64(iv) }
+  } finally {
+    token.fill(0)
+  }
+}
+
+/** The release key, opened with the grantor's vault key, as the hex the server hashes. */
+export async function openReleaseToken(
+  vaultKey: CryptoKey,
+  ids: Pick<GrantIds, 'grantId' | 'grantorId'>,
+  sealed: string,
+  iv: string,
+): Promise<string> {
+  const token = toBytes(
+    await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: fromBase64(iv), additionalData: releaseAad(ids) },
+      vaultKey,
+      fromBase64(sealed),
+    ),
+  )
+  try {
+    return toHex(token)
+  } finally {
+    token.fill(0)
+  }
 }
 
 /** The contact's side: the grantor's vault key, non-extractable, for reading only. */

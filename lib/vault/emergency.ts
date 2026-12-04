@@ -1,7 +1,9 @@
 import {
   createIdentity,
+  createReleaseToken,
   keyFingerprint,
   loadIdentityPrivateKey,
+  openReleaseToken,
   resealIdentityPrivateKey,
   unwrapAsGrantee,
   verifiedIdentityFingerprint,
@@ -16,6 +18,7 @@ import {
   fetchGrantItems,
   fetchGranteeKey,
   fetchIdentity,
+  fetchReleaseToken,
   insertIdentity,
   respondToGrant,
   takeGrant,
@@ -182,7 +185,8 @@ export async function loadContactKey(
 
 /**
  * Grantor: wrap the vault key for exactly the public key whose fingerprint
- * was just compared. A re-wrap flow, so it asks for the master password and
+ * was just compared, and seal the grant's release key with it (see
+ * answerRequest). A re-wrap flow, so it asks for the master password and
  * holds an extractable copy of the vault key only for the length of this
  * call. The server refuses if the vault key was rotated in the meantime.
  */
@@ -201,23 +205,58 @@ export async function confirmContact(options: {
     grantorId: userId,
     granteeId: contact.granteeId,
   })
-  await confirmGrant(supabase, grantId, { ...wrapped, fingerprint: contact.fingerprint }, keyset.key_version)
+  const release = await createReleaseToken(vaultKey, { grantId, grantorId: userId })
+  await confirmGrant(
+    supabase,
+    grantId,
+    { ...wrapped, fingerprint: contact.fingerprint },
+    release,
+    keyset.key_version,
+  )
   grantsChanged()
 }
 
+const RELEASE_UNREADABLE =
+  'Your vault key in this tab can’t open the key for allowing access, so nothing changed. Lock your vault, unlock it again, then try once more.'
+
 /**
  * Grantor: answer a request. Refusing (or taking access back) is always
- * free; letting someone in before the waiting period ends is a loosening,
- * so it asks for the master password like every other one. Resolves false
- * when that prompt was cancelled and nothing was sent.
+ * free. Letting someone in before the waiting period ends is a loosening, so
+ * it asks for the master password like every other one, and the server only
+ * accepts it with the grant's release key, which the vault key sealed at
+ * confirmation: the prompt alone lives in this browser, and a call made
+ * straight to the server with a locked browser's session would skip it.
+ * Resolves false when that prompt was cancelled and nothing was sent.
  */
 export async function answerRequest(
   supabase: SupabaseBrowserClient,
+  userId: string,
   grantId: string,
   approve: boolean,
 ): Promise<boolean> {
-  if (approve && !(await requireReprompt())) return false
-  await respondToGrant(supabase, grantId, approve)
+  if (!approve) {
+    await respondToGrant(supabase, grantId, { approve: false })
+    grantsChanged()
+    return true
+  }
+
+  if (!(await requireReprompt())) return false
+  const sealed = await fetchReleaseToken(supabase, grantId)
+  if (!sealed) {
+    throw new VaultRequestError('That request is no longer open. Reload Settings.')
+  }
+  let token: string
+  try {
+    token = await openReleaseToken(
+      getVaultKey(),
+      { grantId, grantorId: userId },
+      sealed.sealed,
+      sealed.sealed_iv,
+    )
+  } catch {
+    throw new VaultRequestError(RELEASE_UNREADABLE)
+  }
+  await respondToGrant(supabase, grantId, { approve: true, token })
   grantsChanged()
   return true
 }

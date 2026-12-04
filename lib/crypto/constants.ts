@@ -80,6 +80,16 @@ export function emergencyVaultKeyAad(grantId: string, grantorId: string, grantee
 }
 
 /**
+ * Emergency access: a grant's release key, sealed with the grantor's own vault
+ * key when they confirm the contact, bound to that grant and that grantor.
+ * Allowing a request early has to present it. Added after the others; like
+ * them, it must never change once contacts have been confirmed with it.
+ */
+export function emergencyReleaseAad(grantId: string, grantorId: string): string {
+  return `${CRYPTO_PROTOCOL}:emergency-release:${grantId}:${grantorId}`
+}
+
+/**
  * A share link's ciphertext, bound to its share id. Added after the others;
  * like them, it must never change once share links exist.
  */

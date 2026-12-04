@@ -101,6 +101,8 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
     ['emergency contact is not waiting for confirmation', 'That contact isn’t waiting for confirmation any more. Reload Settings.'],
     ['emergency access cannot be requested yet', 'You can’t request access yet: they haven’t confirmed you, or a request is already open.'],
     ['emergency request is no longer open', 'That request is no longer open. Reload Settings.'],
+    ['emergency release key does not match', 'Your vault key couldn’t confirm that, so nothing changed. Lock your vault, unlock it again, then try once more.'],
+    ['emergency release key missing', 'This page is out of date. Reload it, then confirm the contact again.'],
   ]
   for (const [match, friendly] of emergency) {
     if (message.includes(match)) throw new VaultRequestError(friendly)
@@ -626,14 +628,37 @@ export const removeGrant = (supabase: SupabaseBrowserClient, grantId: string) =>
 export const requestGrant = (supabase: SupabaseBrowserClient, grantId: string) =>
   grantCall(supabase, 'ea_request', { grant_id: grantId }, 'Couldn’t send the request.')
 
-export const respondToGrant = (supabase: SupabaseBrowserClient, grantId: string, approve: boolean) =>
-  grantCall(supabase, 'ea_respond', { grant_id: grantId, approve }, 'Couldn’t answer that request.')
+/** Refusing needs nothing more; allowing needs the release key, opened (`token`, hex). */
+export const respondToGrant = (
+  supabase: SupabaseBrowserClient,
+  grantId: string,
+  answer: { approve: false } | { approve: true; token: string },
+) =>
+  grantCall(
+    supabase,
+    'ea_respond',
+    answer.approve
+      ? { grant_id: grantId, approve: true, token: answer.token }
+      : { grant_id: grantId, approve: false },
+    'Couldn’t answer that request.',
+  )
+
+/** For the grantor, while a request waits: the release key, still sealed with their vault key. */
+export async function fetchReleaseToken(
+  supabase: SupabaseBrowserClient,
+  grantId: string,
+): Promise<{ sealed: string; sealed_iv: string } | null> {
+  const { data, error } = await supabase.rpc('ea_release_token', { grant_id: grantId })
+  if (error) throwVaultError(error, 'Couldn’t answer that request.')
+  return asRows<{ sealed: string; sealed_iv: string }>(data)[0] ?? null
+}
 
 /** Refused when the vault key moved past `keyVersion`: the wrap would open nothing. */
 export const confirmGrant = (
   supabase: SupabaseBrowserClient,
   grantId: string,
   wrapped: { wrapped: string; iv: string; ephemeralPublicKey: string; fingerprint: string },
+  release: { hash: string; sealed: string; iv: string },
   keyVersion: number,
 ) =>
   grantCall(
@@ -646,6 +671,9 @@ export const confirmGrant = (
       ephemeral: wrapped.ephemeralPublicKey,
       fingerprint: wrapped.fingerprint,
       expected_key_version: keyVersion,
+      token_hash: release.hash,
+      sealed_token: release.sealed,
+      sealed_token_iv: release.iv,
     },
     'Couldn’t confirm that contact.',
   )

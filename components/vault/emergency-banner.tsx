@@ -6,6 +6,7 @@ import { formatDate, formatRelative } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import { fetchGrants } from '@/lib/vault/api'
 import { answerRequest, subscribeGrants } from '@/lib/vault/emergency'
+import { useVault } from '@/lib/vault/use-vault'
 import type { GrantRow } from '@/lib/vault/types'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/toast'
@@ -14,13 +15,14 @@ import { useToast } from '@/components/ui/toast'
  * The one place a grantor is told that an emergency contact has asked for
  * their vault: nothing is emailed, so this shows every time the vault is
  * opened while a request is waiting, or while a contact has access. Refusing
- * is one click; allowing early asks for the master password
- * (answerRequest). A failure to load stays quiet here: Settings → Emergency
- * access shows it, and a project without the newest schema.sql has nothing
- * to show anyway.
+ * is one click; allowing early asks for the master password and needs this
+ * tab's vault key (answerRequest). A failure to load stays quiet here:
+ * Settings → Emergency access shows it, and a project without the newest
+ * schema.sql has nothing to show anyway.
  */
 export function EmergencyBanner() {
   const { toast } = useToast()
+  const { userId } = useVault()
   const [rows, setRows] = useState<GrantRow[]>([])
   const [busy, setBusy] = useState<string | null>(null)
 
@@ -44,9 +46,10 @@ export function EmergencyBanner() {
   useEffect(() => subscribeGrants(() => void refresh()), [refresh])
 
   const respond = async (row: GrantRow, approve: boolean, success: string) => {
+    if (!userId) return
     setBusy(row.grant_id)
     try {
-      if (await answerRequest(createClient(), row.grant_id, approve)) {
+      if (await answerRequest(createClient(), userId, row.grant_id, approve)) {
         toast({ message: success, tone: 'success' })
       }
     } catch (cause) {

@@ -169,7 +169,11 @@ revoke all on table public.vault_identities from anon, authenticated;
 -- row, so it has no table privileges and no policies at all: every read and
 -- write goes through the ea_* functions below, which check who is asking.
 -- wrapped_key is the grantor's vault key wrapped for the contact; the server
--- holds it but has no key that opens it.
+-- holds it but has no key that opens it. release_token is a random key the
+-- grantor's browser sealed with their own vault key when confirming, and
+-- release_hash its SHA-256: allowing a request early has to present the key
+-- itself (ea_respond), so a signed-in session alone can't, only an unlocked
+-- vault.
 create table if not exists public.emergency_grants (
   id                   uuid primary key default gen_random_uuid(),
   grantor_id           uuid not null references auth.users (id) on delete cascade,
@@ -183,12 +187,45 @@ create table if not exists public.emergency_grants (
   wrapped_key_iv       text check (wrapped_key_iv is null or char_length(wrapped_key_iv) = 16),
   ephemeral_public_key text check (ephemeral_public_key is null or char_length(ephemeral_public_key) between 80 and 400),
   key_fingerprint      text check (key_fingerprint is null or char_length(key_fingerprint) <= 40),
+  release_hash         text check (release_hash is null or release_hash ~ '^[0-9a-f]{64}$'),
+  release_token        text check (release_token is null or char_length(release_token) between 40 and 200),
+  release_token_iv     text check (release_token_iv is null or char_length(release_token_iv) = 16),
   requested_at         timestamptz,
   created_at           timestamptz not null default now(),
   unique (grantor_id, grantee_email)
 );
 alter table public.emergency_grants enable row level security;
 revoke all on table public.emergency_grants from anon, authenticated;
+alter table public.emergency_grants
+  add column if not exists release_hash text check (release_hash is null or release_hash ~ '^[0-9a-f]{64}$');
+alter table public.emergency_grants
+  add column if not exists release_token text check (release_token is null or char_length(release_token) between 40 and 200);
+alter table public.emergency_grants
+  add column if not exists release_token_iv text check (release_token_iv is null or char_length(release_token_iv) = 16);
+-- Contacts confirmed before "Allow now" needed the release key have none, and
+-- nothing but the grantor's unlocked vault could make one, so they go back to
+-- "accepted", to be confirmed again, as after a key rotation. From then on
+-- the constraint below keeps every grant past "accepted" with its wrapped key
+-- and its release key, so this finds nothing when the file runs again.
+update public.emergency_grants
+   set status = 'accepted',
+       wrapped_key = null,
+       wrapped_key_iv = null,
+       ephemeral_public_key = null,
+       key_fingerprint = null,
+       release_hash = null,
+       release_token = null,
+       release_token_iv = null,
+       requested_at = null
+ where status in ('confirmed', 'requested', 'released')
+   and (wrapped_key is null or release_hash is null or release_token is null or release_token_iv is null);
+alter table public.emergency_grants drop constraint if exists emergency_grants_release_key_check;
+alter table public.emergency_grants add constraint emergency_grants_release_key_check
+  check (
+    status in ('invited', 'accepted')
+    or (wrapped_key is not null and release_hash is not null
+        and release_token is not null and release_token_iv is not null)
+  );
 -- WebAuthn allows credential ids of up to 1023 bytes, which is 1364 characters
 -- in base64url; the original cap of 1024 characters was below that. CREATE
 -- TABLE IF NOT EXISTS never changes an existing table, so the cap is re-applied
@@ -522,12 +559,17 @@ begin
   if auth.uid() is null then
     raise exception 'Not signed in';
   end if;
+  -- The release key was sealed with the old vault key too, so it goes with
+  -- the wrapped key; confirming again makes a new one.
   update public.emergency_grants e
      set status = 'accepted',
          wrapped_key = null,
          wrapped_key_iv = null,
          ephemeral_public_key = null,
          key_fingerprint = null,
+         release_hash = null,
+         release_token = null,
+         release_token_iv = null,
          requested_at = null
    where e.grantor_id = auth.uid()
      and e.status in ('confirmed', 'requested', 'released');
@@ -540,6 +582,9 @@ begin
            wrapped_key_iv = null,
            ephemeral_public_key = null,
            key_fingerprint = null,
+           release_hash = null,
+           release_token = null,
+           release_token_iv = null,
            requested_at = null
      where e.grantee_id = auth.uid();
   end if;
@@ -743,7 +788,8 @@ grant execute on function public.open_share(uuid) to anon, authenticated;
 -- contact accepts (from their own account, with that email). The grantor
 -- confirms, which wraps their vault key for the contact's public key. Later
 -- the contact can request access: the grantor sees the request the next time
--- they open their vault, and can refuse or allow it at once. If they do
+-- they open their vault, and can refuse or allow it at once (allowing needs
+-- the release key that only their unlocked vault can open). If they do
 -- nothing, the contact gets the wrapped key when the waiting period ends, and
 -- can then read the grantor's vault (read-only, in their own browser).
 --
@@ -939,17 +985,29 @@ begin
 end;
 $$;
 
--- Grantor: store the vault key wrapped for the contact. Refused when the
--- vault key has been rotated since the browser unwrapped it: the contact
--- would be handed a key that opens nothing. The row stays locked, so a
--- rotation can't slip in before this commits (it resets the grant after).
+-- The first version took no release key. Left in place, it would let a
+-- session alone confirm a grant that "Allow now" could never be asked for
+-- (and two signatures make calls ambiguous), so it goes first.
+drop function if exists public.ea_confirm(uuid, text, text, text, text, integer);
+
+-- Grantor: store the vault key wrapped for the contact, with the release key
+-- (sealed with the vault key) that allowing a request early will have to
+-- present, and its SHA-256. The two are only ever written together: a
+-- session without the vault key could at most replace both with its own, and
+-- its own wrapped key would open nothing. Refused when the vault key has been
+-- rotated since the browser unwrapped it: the contact would be handed a key
+-- that opens nothing. The row stays locked, so a rotation can't slip in
+-- before this commits (it resets the grant after).
 create or replace function public.ea_confirm(
   grant_id uuid,
   wrapped text,
   wrapped_iv text,
   ephemeral text,
   fingerprint text,
-  expected_key_version integer
+  expected_key_version integer,
+  token_hash text,
+  sealed_token text,
+  sealed_token_iv text
 )
 returns void
 language plpgsql
@@ -959,6 +1017,10 @@ as $$
 declare
   uid uuid := private.ea_caller();
 begin
+  if token_hash is null or token_hash !~ '^[0-9a-f]{64}$'
+     or sealed_token is null or sealed_token_iv is null then
+    raise exception 'Emergency release key missing';
+  end if;
   perform 1
     from public.vault_keys k
    where k.user_id = uid and k.key_version = expected_key_version
@@ -971,6 +1033,9 @@ begin
          wrapped_key_iv = wrapped_iv,
          ephemeral_public_key = ephemeral,
          key_fingerprint = fingerprint,
+         release_hash = token_hash,
+         release_token = sealed_token,
+         release_token_iv = sealed_token_iv,
          status = 'confirmed',
          requested_at = null
    where e.id = grant_id and e.grantor_id = uid and e.status = 'accepted';
@@ -999,9 +1064,18 @@ begin
 end;
 $$;
 
+-- The first version allowed a request on the session alone, so anyone at a
+-- locked but signed-in computer could release the vault in seconds. It goes
+-- before the new one, which a call without a token would otherwise reach.
+drop function if exists public.ea_respond(uuid, boolean);
+
 -- Grantor: allow a request at once, or refuse it (and take back access that
--- was already given, from now on).
-create or replace function public.ea_respond(grant_id uuid, approve boolean)
+-- was already given, from now on). Refusing is always free. Allowing skips
+-- the waiting period, the one control against a contact acting early, so it
+-- has to present the grant's release key (token, hex): only the grantor's
+-- unlocked vault can open the sealed copy (ea_release_token), and the server
+-- keeps nothing but its SHA-256.
+create or replace function public.ea_respond(grant_id uuid, approve boolean, token text default null)
 returns void
 language plpgsql
 security definer
@@ -1011,17 +1085,51 @@ declare
   uid uuid := private.ea_caller();
 begin
   if approve then
-    update public.emergency_grants e
-       set status = 'released'
-     where e.id = grant_id and e.grantor_id = uid and e.status = 'requested';
-  else
-    update public.emergency_grants e
-       set status = 'confirmed', requested_at = null
-     where e.id = grant_id and e.grantor_id = uid and e.status in ('requested', 'released');
+    if token is not null and token ~ '^[0-9a-f]{64}$' then
+      update public.emergency_grants e
+         set status = 'released'
+       where e.id = grant_id and e.grantor_id = uid and e.status = 'requested'
+         and e.release_hash = encode(sha256(decode(token, 'hex')), 'hex');
+      if found then
+        return;
+      end if;
+    end if;
+    if exists (
+      select 1 from public.emergency_grants e
+       where e.id = grant_id and e.grantor_id = uid and e.status = 'requested'
+    ) then
+      raise exception 'Emergency release key does not match';
+    end if;
+    raise exception 'Emergency request is no longer open';
   end if;
+
+  update public.emergency_grants e
+     set status = 'confirmed', requested_at = null
+   where e.id = grant_id and e.grantor_id = uid and e.status in ('requested', 'released');
   if not found then
     raise exception 'Emergency request is no longer open';
   end if;
+end;
+$$;
+
+-- Grantor, about to allow a request early: the release key as it was sealed
+-- with their vault key. Worthless to a session without the vault key, and
+-- only there while a request is waiting.
+create or replace function public.ea_release_token(grant_id uuid)
+returns table (sealed text, sealed_iv text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  return query
+    select e.release_token, e.release_token_iv
+      from public.emergency_grants e
+     where e.id = grant_id and e.grantor_id = uid and e.status = 'requested'
+       and e.release_token is not null and e.release_token_iv is not null;
 end;
 $$;
 
@@ -1107,6 +1215,9 @@ begin
          wrapped_key_iv = null,
          ephemeral_public_key = null,
          key_fingerprint = null,
+         release_hash = null,
+         release_token = null,
+         release_token_iv = null,
          requested_at = null
    where e.grantee_id = uid;
   delete from public.vault_identities i where i.user_id = uid;
@@ -1118,9 +1229,10 @@ revoke all on function public.ea_list() from public, anon;
 revoke all on function public.ea_accept(uuid) from public, anon;
 revoke all on function public.ea_remove(uuid) from public, anon;
 revoke all on function public.ea_grantee_key(uuid) from public, anon;
-revoke all on function public.ea_confirm(uuid, text, text, text, text, integer) from public, anon;
+revoke all on function public.ea_confirm(uuid, text, text, text, text, integer, text, text, text) from public, anon;
 revoke all on function public.ea_request(uuid) from public, anon;
-revoke all on function public.ea_respond(uuid, boolean) from public, anon;
+revoke all on function public.ea_respond(uuid, boolean, text) from public, anon;
+revoke all on function public.ea_release_token(uuid) from public, anon;
 revoke all on function public.ea_take(uuid) from public, anon;
 revoke all on function public.ea_items(uuid) from public, anon;
 revoke all on function public.ea_reset_mine() from public, anon;
@@ -1129,9 +1241,10 @@ grant execute on function public.ea_list() to authenticated;
 grant execute on function public.ea_accept(uuid) to authenticated;
 grant execute on function public.ea_remove(uuid) to authenticated;
 grant execute on function public.ea_grantee_key(uuid) to authenticated;
-grant execute on function public.ea_confirm(uuid, text, text, text, text, integer) to authenticated;
+grant execute on function public.ea_confirm(uuid, text, text, text, text, integer, text, text, text) to authenticated;
 grant execute on function public.ea_request(uuid) to authenticated;
-grant execute on function public.ea_respond(uuid, boolean) to authenticated;
+grant execute on function public.ea_respond(uuid, boolean, text) to authenticated;
+grant execute on function public.ea_release_token(uuid) to authenticated;
 grant execute on function public.ea_take(uuid) to authenticated;
 grant execute on function public.ea_items(uuid) to authenticated;
 grant execute on function public.ea_reset_mine() to authenticated;
