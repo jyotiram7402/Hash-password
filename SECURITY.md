@@ -155,8 +155,11 @@ connect-src 'self' https://YOUR-PROJECT.supabase.co https://api.pwnedpasswords.c
 worker-src 'self'; manifest-src 'self';
 media-src 'none'; frame-src 'none'; frame-ancestors 'none';
 object-src 'none'; base-uri 'none'; form-action 'self';
+report-uri /api/csp-report; report-to csp-endpoint;
 upgrade-insecure-requests
 ```
+
+Each time the policy blocks something, the browser reports it to this site's own `/api/csp-report` (paired with a `Reporting-Endpoints` header for Chromium). That route writes one line per report to the server log — the directive, the origin of what was blocked, the page's path — and stores nothing. It never reads the `script-sample` field, and it drops reports caused by browser extensions. A burst of `script-src` reports from your own pages is the sign of an injection attempt worth investigating.
 
 `'wasm-unsafe-eval'` is required for the Argon2id WebAssembly module. `'unsafe-inline'` for styles is acceptable because images, fonts and network destinations are all locked to known origins, which closes the CSS-based exfiltration paths; scripts remain nonce-only.
 

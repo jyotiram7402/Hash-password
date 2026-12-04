@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { updateSession } from '@/lib/supabase/proxy'
-import { buildContentSecurityPolicy } from '@/lib/security/csp'
+import { CSP_REPORT_GROUP, CSP_REPORT_PATH, buildContentSecurityPolicy } from '@/lib/security/csp'
 
 export async function proxy(request: NextRequest) {
   const nonce = btoa(crypto.randomUUID())
@@ -27,6 +27,11 @@ export async function proxy(request: NextRequest) {
   }
 
   response.headers.set('Content-Security-Policy', csp)
+  // Pairs with `report-to` in the policy. An absolute URL on this origin.
+  response.headers.set(
+    'Reporting-Endpoints',
+    `${CSP_REPORT_GROUP}="${request.nextUrl.origin}${CSP_REPORT_PATH}"`,
+  )
   if (isVault) response.headers.set('Cache-Control', 'private, no-store')
   return response
 }
@@ -45,7 +50,9 @@ export const config = {
   matcher: [
     {
       source:
-        '/((?!_next/static|_next/image|pwa/|favicon.ico|icon.svg|apple-icon|opengraph-image|manifest.webmanifest|robots.txt|sw.js|offline.html|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|txt|xml|js|css|map)$).*)',
+        // api/csp-report is skipped: browsers post to it without cookies, so
+        // a session check would only cost a call per report.
+        '/((?!_next/static|_next/image|pwa/|api/csp-report|favicon.ico|icon.svg|apple-icon|opengraph-image|manifest.webmanifest|robots.txt|sw.js|offline.html|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|txt|xml|js|css|map)$).*)',
       // Router prefetches fetch RSC payloads, not documents, and the vault's
       // Server Components hold nothing sensitive, so skipping them is safe.
       // A browser's own `Purpose: prefetch` can be a whole document that is
