@@ -1,5 +1,5 @@
 import type { SupabaseBrowserClient } from '@/lib/supabase/client'
-import type { EncryptedItemRow, KeysetRow, PasskeyRow } from '@/lib/vault/types'
+import type { EncryptedItemRow, KeysetRow, PasskeyRow, SessionRow } from '@/lib/vault/types'
 
 /**
  * Everything that talks to Supabase about vault data.
@@ -68,6 +68,13 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
   if (message.includes('storage limit reached')) {
     throw new VaultRequestError(
       'This vault has reached its storage limit of 100 MB. Delete some items, or shorten long notes.',
+    )
+  }
+  // A database function this version of the app calls doesn't exist yet: the
+  // project was set up from an older schema.sql.
+  if (code === 'PGRST202' || message.includes('could not find the function')) {
+    throw new VaultRequestError(
+      'This needs the latest database setup. In Supabase, run supabase/schema.sql again, then reload.',
     )
   }
   if (code === '42501' || message.includes('row-level security')) {
@@ -357,4 +364,23 @@ export async function deleteAllPasskeys(
 ): Promise<void> {
   const { error } = await supabase.from('vault_passkeys').delete().eq('user_id', userId)
   if (error) throwVaultError(error, 'Couldn’t remove your quick-unlock devices.')
+}
+
+// -------------------------------------------------------------- sessions ----
+
+/** Where this account is signed in, most recently active first. */
+export async function fetchMySessions(supabase: SupabaseBrowserClient): Promise<SessionRow[]> {
+  const { data, error } = await supabase.rpc('list_my_sessions')
+  if (error) throwVaultError(error, 'Couldn’t load your signed-in devices.')
+  return asRows<SessionRow>(data)
+}
+
+/** Sign out one other device. Resolves false when it had already gone. */
+export async function revokeMySession(
+  supabase: SupabaseBrowserClient,
+  sessionId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase.rpc('revoke_my_session', { target: sessionId })
+  if (error) throwVaultError(error, 'Couldn’t sign out that device.')
+  return data === true
 }

@@ -171,6 +171,16 @@ export interface KeysetRow {
   updated_at: string
 }
 
+/** One sign-in session, as `list_my_sessions()` returns it. */
+export interface SessionRow {
+  id: string
+  created_at: string
+  last_active_at: string | null
+  user_agent: string | null
+  ip: string | null
+  is_current: boolean
+}
+
 /** A row of `vault_passkeys`. */
 export interface PasskeyRow {
   id: string

@@ -8,6 +8,7 @@ import { TwoFactorSection } from '@/components/settings/two-factor-section'
 import { DataSection } from '@/components/settings/data-section'
 import { AppearanceSection } from '@/components/settings/appearance-section'
 import { AccountSection } from '@/components/settings/account-section'
+import { SessionsSection } from '@/components/settings/sessions-section'
 import { InstallSection } from '@/components/settings/install-section'
 import { DangerZone } from '@/components/settings/danger-zone'
 
@@ -31,6 +32,7 @@ export default function VaultSettingsPage() {
         <DataSection />
         <AppearanceSection />
         <AccountSection />
+        <SessionsSection />
         <InstallSection />
         <DangerZone />
       </div>
