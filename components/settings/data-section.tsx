@@ -1,11 +1,17 @@
 'use client'
 
-import { Suspense, lazy, useState } from 'react'
+import { Suspense, lazy, useState, useSyncExternalStore } from 'react'
 import { Download, Eye, Upload } from 'lucide-react'
 import { APP_NAME } from '@/lib/config'
-import { formatDate } from '@/lib/utils'
+import { formatDate, formatRelative } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import { fetchRawSample } from '@/lib/vault/api'
+import {
+  getBackupVersion,
+  getServerBackupVersion,
+  lastBackupAt,
+  subscribeBackup,
+} from '@/lib/vault/backup-reminder'
 import { useVault } from '@/lib/vault/use-vault'
 import type { EncryptedItemRow } from '@/lib/vault/types'
 import { Button } from '@/components/ui/button'
@@ -29,6 +35,8 @@ export function DataSection() {
   const [rows, setRows] = useState<EncryptedItemRow[] | null>(null)
   const [loadingRows, setLoadingRows] = useState(false)
   const [rowsError, setRowsError] = useState<string | null>(null)
+  useSyncExternalStore(subscribeBackup, getBackupVersion, getServerBackupVersion)
+  const lastBackup = lastBackupAt()
 
   const showRaw = async () => {
     if (!userId) return
@@ -45,7 +53,7 @@ export function DataSection() {
   }
 
   return (
-    <SettingsSection title="Data" description="Bring passwords in, take a backup out.">
+    <SettingsSection id="data" title="Data" description="Bring passwords in, take a backup out.">
       <div className="flex flex-col divide-y divide-line">
         <SettingsRow
           label="Import"
@@ -59,7 +67,7 @@ export function DataSection() {
 
         <SettingsRow
           label="Export"
-          description={`${items.length} ${items.length === 1 ? 'item' : 'items'} — as an encrypted backup, or plain CSV for moving elsewhere.`}
+          description={`${items.length} ${items.length === 1 ? 'item' : 'items'} — as an encrypted backup, or plain CSV for moving elsewhere. Last encrypted backup on this device: ${lastBackup === null ? 'never' : formatRelative(lastBackup)}.`}
         >
           <Button onClick={() => setExportOpen(true)}>
             <Download aria-hidden="true" className="size-4" />

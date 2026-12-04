@@ -5,6 +5,7 @@ import { FileDown, TriangleAlert } from 'lucide-react'
 import { nextTwoFrames } from '@/lib/utils'
 import { WrongPasswordError } from '@/lib/crypto/keys'
 import { holdLockOnHide } from '@/lib/vault/auto-lock'
+import { recordBackup } from '@/lib/vault/backup-reminder'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
 import { useVault } from '@/lib/vault/use-vault'
 import { Button } from '@/components/ui/button'
@@ -101,6 +102,9 @@ export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => 
         items.map((item) => item.data),
         password,
       )
+      // Only the encrypted backup counts for the 30-day reminder: a plain CSV
+      // is for moving elsewhere, not for keeping.
+      recordBackup()
       reset()
       toast({ message: 'Encrypted backup downloaded', tone: 'success' })
       onClose()
