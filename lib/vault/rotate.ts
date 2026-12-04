@@ -20,6 +20,7 @@ import {
   insertNextItemRows,
   type NextItemInsert,
 } from '@/lib/vault/api'
+import { resealIdentity } from '@/lib/vault/emergency'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
 import type { ItemPayload, KeysetRow } from '@/lib/vault/types'
 
@@ -43,7 +44,10 @@ import type { ItemPayload, KeysetRow } from '@/lib/vault/types'
  *  6. commit_vault_rotation() swaps them and the keyset in, in ONE
  *     transaction, and only if nothing changed meanwhile. Until that moment
  *     the live vault is untouched; if anything fails, the staging rows are
- *     cleared and the old key keeps working.
+ *     cleared and the old key keeps working. The emergency-access private
+ *     key, sealed with the vault key, is re-sealed and swapped in with them,
+ *     and every emergency contact this person confirmed has to be confirmed
+ *     again (their copy holds the old key).
  *
  * The extractable copy of the new key exists only inside this function and is
  * never returned: the caller gets a non-extractable session key.
@@ -136,6 +140,9 @@ export async function rotateVaultKey(options: {
   // The copy used from here on can't be exported.
   const sessionKey = await unwrapVaultKey(wrapped.wrapped, wrapped.iv, masterKek, masterAad, false)
 
+  // The emergency-access private key moves to the new key with everything else.
+  const identity = await resealIdentity(supabase, userId, currentKey, sessionKey)
+
   // 4. Every item under the new key. Same ids, so the same AAD.
   const staged: NextItemInsert[] = []
   for (let start = 0; start < rows.length; start += BATCH) {
@@ -176,7 +183,7 @@ export async function rotateVaultKey(options: {
 
     // 6. All of it, or none of it.
     report('saving')
-    nextVersion = await commitVaultRotation(supabase, keyset.key_version, newKeyset)
+    nextVersion = await commitVaultRotation(supabase, keyset.key_version, newKeyset, identity)
   } catch (cause) {
     // Nothing live changed. Tidy the staging rows; failing to is harmless,
     // the next attempt starts by clearing them anyway.

@@ -21,6 +21,7 @@ This document describes what that means precisely, what it does not protect agai
 | Someone at a signed-in computer while the vault is locked | **Reset vault** asks for the sign-in password. The new-password page only works straight after a reset email; changing the sign-in password otherwise needs the current one, which Supabase also enforces when "Require current password when updating" is on. |
 | Someone copied your encrypted data and later learned your master password or Recovery Key | Settings → **Encryption key** → *Rotate vault key* re-encrypts every item under a brand-new key and issues a new Recovery Key, so the old copy can no longer be opened with anything. It is all-or-nothing: the re-encrypted items are staged and swapped in by one database transaction, and nothing changes if any step fails. |
 | Sending a password to someone over chat or email, where it stays forever | **Share by link** (an item's ⋯ menu) seals the chosen fields under a key that lives only in the link's `#fragment`, which browsers never send to a server; the database holds ciphertext it can't open. The link stops working after the chosen number of opens (1–10) or its expiry (at most 7 days), whichever comes first, and the owner can revoke it any time. Opening needs a press of **Reveal**, so a mail scanner that fetches the address doesn't use it up. Anyone who holds the link can open it, so it must be sent privately. |
+| Something happens to you, and nobody you trust can get into your accounts | Settings → **Emergency access**. You add up to five people by email and choose a waiting period (1–30 days). Each accepts from their own account, which gives them an ECDH key pair, and you confirm them after comparing a fingerprint of their public key with them by phone or in person; confirming wraps your vault key for that key, in your browser. Later they can ask for access. You see the request at the top of your vault and can refuse it; if you haven't within the waiting period, the server hands them the wrapped key and your encrypted items, and their browser opens a read-only copy. The server holds the wrapped key but no private key, so it can't open it; the fingerprint check is what stops it from slipping its own key in place of your contact's. |
 | A lost device, or a sign-in you don't recognise | Settings → **Signed-in devices** lists every session on the account (browser, address, last activity) and signs out any one of them, or all the others at once. A signed-out device can't renew its sign-in; its current token lapses within the access-token lifetime. |
 | A phishing link that goes through the real sign-in page | Where to go after signing in (`next=`) is resolved the way a browser would and must stay on this site, so a hidden tab or backslash can't turn it into another address. |
 | Offline brute force of the master password | Argon2id with 64 MiB of memory and three passes, with a per-user random salt. **How much that buys you depends entirely on the password you choose — see below.** |
@@ -39,6 +40,7 @@ These are in section 3.8 of the build brief, and they are worth repeating plainl
 - **Supabase session cookies are readable by JavaScript.** The browser client needs them, so they are not `HttpOnly`. The strict CSP is the defence against XSS reading them.
 - **Losing both the master password and the Recovery Key means nobody can open the vault.** That is the cost of zero-knowledge encryption, and the app says so before setup finishes.
 - **Locking protects what is in the vault, not the account.** A locked vault still has a live sign-in session. Nothing in the app will erase data from a locked screen without the sign-in password, but anyone who can open the browser's developer tools on a signed-in computer can delete rows through Supabase. Sign out, rather than just lock, on computers you share, and keep an encrypted backup.
+- **Emergency access trusts the server with the timing, and you with the checking.** The server decides when a waiting period has run out, so a compromised database could hand a confirmed contact your wrapped key early; it still could not open it, but your contact could. Nothing is emailed: a request is only shown when you open your vault, so a waiting period you never look at simply passes. Taking access back stops the server from handing over anything more, but cannot take back what a contact already opened or kept; only **Rotate vault key** makes their copy of the key useless (and every contact then needs confirming again). Confirming without really comparing the fingerprint gives up the one protection against a server that substitutes its own key.
 - **Clipboard clearing is best effort.** If a wipe falls due while you are in another tab or app, it runs the moment you come back to this page. Some browsers refuse clipboard writes without a click, and the operating system's clipboard history (Windows' Win+V, for example) keeps its own copy, out of any web page's reach.
 
 - **The reveal-and-copy prompt is a barrier, not a boundary.** With it on (the default), showing or copying a stored secret asks for your master password again, verified by a real Argon2id derivation, then stays satisfied for five minutes or until the vault locks. It covers the detail pane, the copy button on each row, the command palette, showing notes, the edit form however it is opened, both kinds of export, loosening any setting in Settings → Security, and turning off two-factor.
@@ -73,11 +75,15 @@ All primitives come from the Web Crypto API (`crypto.subtle`), except Argon2id, 
 | Passkey-wrapped vault key | AAD `tijori-vault-v1:passkey-vault-key:${userId}:${credentialId}` |
 | Item ciphertext | `encrypt({ name: 'AES-GCM', iv, additionalData }, vaultKey, paddedPayload)`, fresh 12-byte IV, AAD `tijori-vault-v1:item:${userId}:${itemId}:${encVersion}` |
 | Encrypted backup | Argon2id with a fresh salt and the current defaults, then AES-256-GCM over the JSON array with AAD `tijori-vault-v1:backup` |
+| Emergency key pair | ECDH P-256 from `generateKey`, made when a person first accepts an invitation. The public key is stored as SPKI; the PKCS#8 private key is AES-GCM-encrypted with that person's own vault key, AAD `tijori-vault-v1:identity-key:${userId}` |
+| Fingerprint | The first 10 bytes of SHA-256 over the public key's SPKI, as five groups of four hex characters. A person's own fingerprint is worked out from their private key, and the stored public key is refused if it doesn't match |
+| Emergency KEK | A fresh ECDH P-256 key pair per confirmation; ECDH with the contact's public key gives 256 bits, then HKDF-SHA-256, zero salt, info `tijori-vault-v1:emergency-kek` |
+| Emergency-wrapped vault key | `wrapKey('raw', vaultKey, emergencyKek, …)`, fresh IV, AAD `tijori-vault-v1:emergency-vault-key:${grantId}:${grantorId}:${granteeId}`; the one-off public key is stored beside it and the private half is discarded. The contact repeats the ECDH with their private key and unwraps it non-extractable, for decrypting only |
 
 ### Rules the code follows
 
 - The session key is always **unwrapped as non-extractable** with usages `['encrypt', 'decrypt']`. That non-extractable key is the only key kept while the vault is open.
-- An **extractable** copy is produced only inside flows that must re-wrap it — changing the master password, recovering with the Recovery Key, creating a new Recovery Key, and enrolling a passkey. Each of those asks for the master password or Recovery Key again, and the extractable reference is dropped as soon as the flow ends.
+- An **extractable** copy is produced only inside flows that must re-wrap it — changing the master password, recovering with the Recovery Key, creating a new Recovery Key, enrolling a passkey, rotating the vault key, and confirming an emergency contact. Each of those asks for the master password or Recovery Key again, and the extractable reference is dropped as soon as the flow ends.
 - **Round-trip before saving.** Every newly produced wrapped key is unwrapped again, and a test value is encrypted and decrypted with the result, before anything is written. A keyset that cannot be unwrapped would lock the user out permanently, so this check is not optional.
 - Every item is **decrypted and compared** against the input immediately after encryption, before the row is sent.
 - Stored KDF parameters **below 19456 KiB or 2 iterations are refused** outright rather than used.
@@ -119,6 +125,14 @@ One row per open share link: ciphertext under the link's own key (which is not s
 
 Empty except during **Rotate vault key**: the re-encrypted copies of the items, waiting to be swapped in by one transaction.
 
+### `vault_identities`
+
+One row per person who has accepted an emergency-access invitation: their public key, and their private key encrypted with their own vault key.
+
+### `emergency_grants`
+
+One row per emergency contact: both email addresses, the waiting period, where it stands (invited, accepted, confirmed, requested, released) and when access was requested, plus — once confirmed — the vault key wrapped for the contact, the one-off public key that goes with it and the fingerprint that was confirmed. It has no table privileges at all; both people reach it only through database functions that check who is asking, and the server enforces the waiting period. Rotating the vault key resets every confirmation, and **Reset vault** removes the person's key pair and every grant tied to the old key.
+
 ### What that lets an observer infer
 
 Someone with full read access to the database learns:
@@ -126,7 +140,8 @@ Someone with full read access to the database learns:
 - your **email address** (you sign in with it),
 - **how many items** you have,
 - **when** each row was created and last changed,
-- the **size of each ciphertext, rounded up to a 256-byte step** — so "short" and "long" items are distinguishable in coarse buckets, but a password's exact length is not.
+- the **size of each ciphertext, rounded up to a 256-byte step** — so "short" and "long" items are distinguishable in coarse buckets, but a password's exact length is not,
+- if you use emergency access, **who your emergency contacts are**, their waiting periods, and when anyone asked for access.
 
 They do not learn any title, web address, username, password, card number, note, tag, category or favourite flag. All of those live inside the ciphertext.
 

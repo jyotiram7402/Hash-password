@@ -14,6 +14,7 @@ import { NavRail } from '@/components/vault/nav-rail'
 import { BottomNav } from '@/components/vault/bottom-nav'
 import { InstallPrompt } from '@/components/vault/install-prompt'
 import { BackupReminder } from '@/components/vault/backup-reminder'
+import { EmergencyBanner } from '@/components/vault/emergency-banner'
 import { RepromptHost } from '@/components/vault/reprompt-dialog'
 
 // Desktop-only extras: loaded the first time they are opened.
@@ -163,6 +164,8 @@ export function AppShell({ onSignOut, notice, children }: AppShellProps) {
           </div>
         ) : null}
 
+        {/* Above the backup reminder: someone asking for the vault comes first. */}
+        <EmergencyBanner />
         <BackupReminder />
 
         <main id="vault-main" className={cn('min-w-0 flex-1')}>

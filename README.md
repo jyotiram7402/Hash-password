@@ -209,6 +209,21 @@ Use a personal mailbox with two-factor for these accounts and for your vault sig
 
 ---
 
+## Optional: emergency access
+
+Settings → **Emergency access** lets someone you trust open a read-only copy of your vault if something happens to you. They ask first, and you can refuse within a waiting period you choose (1 to 30 days).
+
+1. Your contact needs their own account **on this same site**, signed up with the email address you will add. If you turned off **Allow new users to sign up** (step C), turn it on while they create theirs, then off again. Keep **Confirm email** on: an invitation only reaches an address that has been confirmed.
+2. In Settings → Emergency access, add their email and pick a waiting period.
+3. They sign in, open Settings → Emergency access and choose **Accept**. Their screen then shows a **fingerprint**.
+4. Back on yours, choose **Confirm** next to their name. Ask them to read their fingerprint to you, by phone or in person, and confirm only if it matches the one on your screen character for character. Confirming asks for your master password.
+
+Nothing is emailed. If they ask for access, you see it at the top of your vault the next time you open it, with **Refuse** and **Allow now**. If you do nothing until the waiting period ends, they can open your vault. Taking access back later stops anything more being handed over; to make sure a copy they may have kept is useless, rotate your vault key afterwards (Settings → Encryption key), then confirm your other contacts again.
+
+If Settings says the feature needs the latest database setup, run `supabase/schema.sql` again in the SQL Editor; it is safe to re-run.
+
+---
+
 ## Optional: Google sign-in
 
 1. In Google Cloud Console, create an **OAuth 2.0 Client ID** of type *Web application*.
@@ -230,6 +245,8 @@ Use a personal mailbox with two-factor for these accounts and for your vault sig
 | **I forgot my master password** | On the unlock screen, choose **Use recovery key**, enter the key from your Emergency Kit, and set a new master password. |
 | **I lost both the master password and the Recovery Key** | The data cannot be recovered by anyone. On the unlock screen, open *Can't unlock at all?* → **Reset vault** to delete everything and start again. It asks for your sign-in password first. Your account survives. |
 | **"Sign in again to delete your account"** | Deleting the account needs a sign-in from the last fifteen minutes, so a stolen session can't do it. Sign out, sign in, and try again. Nothing was deleted. |
+| **"This needs the latest database setup"** | A newer version of the app uses something the database doesn't have yet. In Supabase → SQL Editor, run all of `supabase/schema.sql` again. It is safe to re-run and keeps your data. |
+| **My emergency contact can't see my invitation** | They must be signed in with exactly the address you added, and that address must be confirmed. Check for a typo, remove the contact and add them again if needed. |
 | **Sign-in works but the vault is empty on a second device** | Check that both devices are signed into the same account, and that two-factor was completed if you turned it on. |
 
 ---

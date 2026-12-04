@@ -171,6 +171,48 @@ export interface KeysetRow {
   updated_at: string
 }
 
+/** A row of `vault_identities`: this person's emergency-access key pair. */
+export interface IdentityRow {
+  user_id: string
+  public_key: string
+  private_key: string
+  private_key_iv: string
+  created_at: string
+}
+
+export type GrantStatus = 'invited' | 'accepted' | 'confirmed' | 'requested' | 'released'
+
+/** One emergency-access grant, as `ea_list()` returns it: no key material. */
+export interface GrantRow {
+  grant_id: string
+  my_role: 'grantor' | 'grantee'
+  grantor_email: string
+  grantee_email: string
+  status: GrantStatus
+  wait_days: number
+  requested_at: string | null
+  release_at: string | null
+  key_fingerprint: string | null
+  created_at: string
+}
+
+/** What `ea_take()` hands the contact once access is released. */
+export interface GrantKeyRow {
+  grantor_id: string
+  grantor_email: string
+  wrapped_key: string
+  wrapped_key_iv: string
+  ephemeral_public_key: string
+}
+
+/** A grantor's item as `ea_items()` returns it: still ciphertext. */
+export interface GrantItemRow {
+  id: string
+  ciphertext: string
+  iv: string
+  enc_version: number
+}
+
 /** One of the owner's share links, as listed in Settings (no ciphertext). */
 export interface ShareRow {
   id: string

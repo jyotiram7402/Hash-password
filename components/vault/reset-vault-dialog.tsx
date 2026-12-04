@@ -3,7 +3,12 @@
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { verifySignInPassword } from '@/lib/supabase/verify-password'
-import { deleteAllItemRows, deleteAllPasskeys, deleteKeyset } from '@/lib/vault/api'
+import {
+  deleteAllItemRows,
+  deleteAllPasskeys,
+  deleteKeyset,
+  resetMyEmergencyAccess,
+} from '@/lib/vault/api'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/field'
@@ -71,10 +76,14 @@ export function ResetVaultDialog({
       }
 
       const supabase = createClient()
-      // Items first, then passkeys, then the keyset: if this is interrupted,
-      // the keyset is the last thing to go, so a retry still has a vault row.
+      // Items first, then passkeys, then emergency access, then the keyset:
+      // if this is interrupted, the keyset is the last thing to go, so a retry
+      // still has a vault row. Emergency access goes because everything in it
+      // is tied to the old key: the key pair is sealed with it, and the copies
+      // left for contacts are that key.
       await deleteAllItemRows(supabase, userId)
       await deleteAllPasskeys(supabase, userId)
+      await resetMyEmergencyAccess(supabase)
       await deleteKeyset(supabase, userId)
       clear()
       onReset()
@@ -107,8 +116,9 @@ export function ResetVaultDialog({
     >
       <div className="flex flex-col gap-4">
         <p className="text-ink-muted">
-          Every item, every key and every quick-unlock device for this account will be erased. There
-          is no backup and no undo. Your sign-in stays, so you can set up a fresh vault afterwards.
+          Every item, every key and every quick-unlock device for this account will be erased, and
+          your emergency contacts removed. There is no backup and no undo. Your sign-in stays, so you
+          can set up a fresh vault afterwards.
         </p>
 
         <Field
