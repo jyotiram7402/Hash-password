@@ -129,7 +129,7 @@ They do not learn any title, web address, username, password, card number, note,
 - Load third-party scripts, analytics, trackers or fonts at runtime.
 - Cache HTML pages or API responses in the service worker.
 
-There are exactly two kinds of outbound request: to your own Supabase project, and — only when you press "Check for breaches" — to `api.pwnedpasswords.com`, which receives the first five hexadecimal characters of a SHA-1 hash and returns several hundred candidate suffixes for comparison in the browser.
+There are exactly two kinds of outbound request: to your own Supabase project, and to `api.pwnedpasswords.com`, which receives the first five hexadecimal characters of a SHA-1 hash and returns several hundred candidate suffixes for comparison in the browser. The second happens only when you press "Check for breaches", and once each time you choose a new password: a breached sign-in password is refused, and a breached master password is warned about (you can still keep it). If the service can't be reached, nothing is blocked.
 
 ---
 

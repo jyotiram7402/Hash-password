@@ -93,9 +93,11 @@ export default function SecurityPage() {
             <li>Write keys or decrypted data to localStorage, cookies, IndexedDB or any log.</li>
           </ul>
           <p>
-            Breach checking is the one outbound request, and only when you press the button: the
-            first five characters of a scrambled fingerprint of each password go to Have I Been
-            Pwned, which returns hundreds of possible matches for the comparison to happen here.
+            Breach checking is the one outbound request, made when you press the button in Health
+            and once when you choose a new password: the first five characters of a scrambled
+            fingerprint of the password go to Have I Been Pwned, which returns hundreds of possible
+            matches for the comparison to happen here. A leaked sign-in password is refused; a
+            leaked master password gets a warning.
           </p>
         </Section>
 

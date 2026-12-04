@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/client'
 import { authErrorMessage } from '@/lib/supabase/auth-errors'
 import { GOOGLE_AUTH_ENABLED } from '@/lib/env'
 import { estimateStrength } from '@/lib/password/strength'
+import { useBreachCheck } from '@/lib/password/use-breach-check'
 import { TAP_TARGET, cn, focusFirstInvalid } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -30,6 +31,7 @@ export function SignupForm() {
   const [cooldown, setCooldown] = useState(0)
 
   const strength = useMemo(() => estimateStrength(password, { email }), [password, email])
+  const checkBreaches = useBreachCheck('block')
 
   useEffect(() => {
     if (cooldown <= 0) return
@@ -54,6 +56,14 @@ export function SignupForm() {
     }
 
     setBusy(true)
+    const breached = await checkBreaches(password)
+    if (breached) {
+      setError(breached)
+      setBusy(false)
+      void focusFirstInvalid(form)
+      return
+    }
+
     const supabase = createClient()
     const { data, error: signUpError } = await supabase.auth.signUp({
       email,

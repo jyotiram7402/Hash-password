@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { authErrorMessage } from '@/lib/supabase/auth-errors'
 import { estimateStrength } from '@/lib/password/strength'
+import { useBreachCheck } from '@/lib/password/use-breach-check'
 import { focusFirstInvalid } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -46,6 +47,7 @@ export function ResetForm() {
   const [error, setError] = useState<string | null>(null)
 
   const strength = useMemo(() => estimateStrength(password), [password])
+  const checkBreaches = useBreachCheck('block')
 
   useEffect(() => {
     let active = true
@@ -119,6 +121,14 @@ export function ResetForm() {
     }
 
     setBusy(true)
+    const breached = await checkBreaches(password)
+    if (breached) {
+      setError(breached)
+      setBusy(false)
+      void focusFirstInvalid(form)
+      return
+    }
+
     const supabase = createClient()
     const { error: updateError } = await supabase.auth.updateUser({ password })
     if (updateError) {
