@@ -3,22 +3,41 @@ import { cn, stringHash } from '@/lib/utils'
 /**
  * A site tile.
  *
- * Favicons are never fetched: asking a third party for them would tell that
- * party exactly which sites a person holds accounts on. A letter on a muted
- * enamel colour, chosen by hashing the host, is recognisable enough and leaks
- * nothing.
+ * Favicons and brand logos are never fetched: asking a third party for them
+ * would tell that party exactly which sites a person holds accounts on. A
+ * letter on a colour chosen by hashing the host is recognisable enough and
+ * leaks nothing. The same colour is used for an item's tile in the grid, its
+ * row in the list and its detail header, so it stays recognisable everywhere.
+ *
+ * The one deliberate exception to "design tokens only": these are content
+ * colours, like the brand tiles in other password managers, and they look the
+ * same in both themes. Each passes 4.5:1 against the white letter on it
+ * (measured with the WCAG formula; the lowest is the gold, #9A6A00, at 4.7:1),
+ * so they need no re-check when the theme changes. Re-measure before adding one.
  */
 
 const COLOURS = [
-  '#3E5C50',
-  '#5B4A3A',
-  '#4A5568',
-  '#6B4E5E',
-  '#3F5E73',
-  '#6A6A3E',
-  '#5E3F3F',
-  '#44606A',
+  '#5B3FD9', // violet
+  '#1D1D1F', // ink
+  '#0B63CE', // blue
+  '#C8364F', // raspberry
+  '#C04A00', // orange
+  '#0F7B6C', // teal
+  '#9A6A00', // gold
+  '#2E7D32', // green
+  '#A3307A', // magenta
+  '#37474F', // slate
+  '#00737D', // cyan
+  '#283593', // indigo
 ] as const
+
+/** The letter colour on every tile. */
+export const TILE_TEXT = '#FFFFFF'
+
+/** The tile colour for an item: host where there is one, otherwise its title. */
+export function tileColour(seed: string): string {
+  return COLOURS[stringHash(seed) % COLOURS.length] ?? COLOURS[0]
+}
 
 const SIZES = {
   sm: 'size-8 text-sm',
@@ -36,12 +55,11 @@ export interface MonogramProps {
 
 export function Monogram({ seed, label, size = 'md', className }: MonogramProps) {
   const letter = (label.trim()[0] ?? '?').toUpperCase()
-  const background = COLOURS[stringHash(seed || label) % COLOURS.length]
 
   return (
     <span
       aria-hidden="true"
-      style={{ backgroundColor: background, color: '#F5F7F2' }}
+      style={{ backgroundColor: tileColour(seed || label), color: TILE_TEXT }}
       className={cn(
         'plate inline-flex shrink-0 items-center justify-center rounded-tile select-none',
         SIZES[size],

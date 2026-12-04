@@ -11,6 +11,7 @@ import {
   Pencil,
   Star,
   Trash2,
+  X,
 } from 'lucide-react'
 import {
   MASK,
@@ -125,9 +126,11 @@ export interface ItemDetailProps {
   onEdit: () => void
   onDelete: () => void
   onToggleFavorite: () => void
+  /** Shows a close button: the tile view's side panel, which sits beside the grid. */
+  onClose?: () => void
 }
 
-export function ItemDetail({ item, onEdit, onDelete, onToggleFavorite }: ItemDetailProps) {
+export function ItemDetail({ item, onEdit, onDelete, onToggleFavorite, onClose }: ItemDetailProps) {
   const payload = item.data
   const host = payload.type === 'login' ? hostOf(payload.url) : ''
   const link = payload.type === 'login' ? safeExternalUrl(payload.url) : null
@@ -211,6 +214,11 @@ export function ItemDetail({ item, onEdit, onDelete, onToggleFavorite }: ItemDet
               </button>
             )}
           />
+          {onClose ? (
+            <IconButton label="Close details" size="sm" onClick={onClose}>
+              <X aria-hidden="true" className="size-5" />
+            </IconButton>
+          ) : null}
         </div>
       </header>
 
