@@ -2,7 +2,7 @@
   "name": "vault",
   "version": "1.0.0",
   "private": true,
-  "description": "Vault — a zero-knowledge password manager. Everything is encrypted on your device; the server only ever stores ciphertext.",
+  "description": "#password — a free, zero-knowledge password manager. Everything is encrypted on your device; the server only ever stores ciphertext.",
   "engines": {
     "node": ">=22.0.0"
   },

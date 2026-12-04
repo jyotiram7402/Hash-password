@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { APP_DESCRIPTION } from '@/lib/config'
+import { APP_DESCRIPTION, APP_TAGLINE } from '@/lib/config'
 import { SiteHeader } from '@/components/landing/site-header'
 import { SiteFooter } from '@/components/landing/site-footer'
 import { CipherDemo } from '@/components/landing/cipher-demo'
@@ -24,9 +24,7 @@ export default function HomePage() {
         <section className="mx-auto w-full max-w-6xl px-4 pt-14 pb-10 sm:px-6 sm:pt-20">
           <div className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_26rem] lg:gap-14">
             <div>
-              <h1 className="plate text-4xl text-ink sm:text-5xl lg:text-6xl">
-                A safe for every password you own.
-              </h1>
+              <h1 className="plate text-4xl text-ink sm:text-5xl lg:text-6xl">{APP_TAGLINE}</h1>
               <p className="prose-measure mt-5 text-lg text-ink-muted">{APP_DESCRIPTION}</p>
               <div className="mt-8 flex flex-wrap gap-3">
                 <Link

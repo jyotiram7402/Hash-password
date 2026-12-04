@@ -1,6 +1,6 @@
 # Vault — project memory
 
-The app is named through `APP_NAME` in `lib/config.ts` (currently "Vault", originally "Tijori"). The crypto protocol string is deliberately NOT derived from it — see "Protocol constants" below.
+The app is named through `APP_NAME` in `lib/config.ts` (currently "#password"; before that "Vault", originally "Tijori"), with the slogan in `APP_TAGLINE` ("The only password you need to remember.") and `APP_PROMISE` ("Free forever. Encrypted on your device."). The crypto protocol string is deliberately NOT derived from it — see "Protocol constants" below. The word "vault" in copy ("Unlock your vault", "Vault health", the Vault tab) is the product's noun for your encrypted store, not the old name, and stays.
 
 This is a zero-knowledge password manager: a Next.js 16 App Router app where every vault item is encrypted in the browser with AES-256-GCM under a key wrapped by Argon2id + HKDF from a master password that never leaves the device. Supabase provides sign-in and a Postgres database that stores only ciphertext, protected by Row Level Security. It installs as a PWA, works offline enough to say so, and runs entirely on free tiers.
 
@@ -61,7 +61,7 @@ lib/totp.ts              RFC 6238 codes
 
 ## Three name constants, three different jobs
 
-- **`APP_NAME`** (`lib/config.ts`) — everything a person reads. `APP_SLUG` is its lower-case form, used only for download file names.
+- **`APP_NAME`** (`lib/config.ts`) — everything a person reads. `APP_SLUG` is its lower-case form with a leading "#" spelled "hash" (`hashpassword`), used only for download file names — never build a file name from `APP_NAME` itself. Show the name through `Wordmark` / `Logo` in `components/brand/logo.tsx`, which set a leading "#" in brass; the mark is a hash cut out of a rounded tile (`LogoMark`, and `HashMark` in `lib/brand/app-icon.tsx` for the generated PNGs). `public/offline.html` and `app/icon.svg` are static, so their copies of the name and mark are kept in step by hand.
 - **`STORAGE_PREFIX`** (`lib/config.ts`, currently `vault`) — the namespace for localStorage keys, the theme cookie and the BroadcastChannel. A literal, **not** derived from `APP_NAME`: browser storage is a persistence contract, and coupling it to a display name would make a rename silently reset everyone's preferences. The service worker's cache name in `public/sw.js` is the one copy that must be kept in step by hand, because a static JS file cannot import it.
 - **`CRYPTO_PROTOCOL`** (`lib/crypto/constants.ts`, `tijori-vault-v1`) — never change it, and never derive it from either of the above. See below.
 

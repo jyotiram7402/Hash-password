@@ -1,6 +1,6 @@
 # Security
 
-Vault is a zero-knowledge password manager: everything is encrypted in your browser before anything is sent, and the server only ever stores ciphertext.
+#password is a zero-knowledge password manager: everything is encrypted in your browser before anything is sent, and the server only ever stores ciphertext.
 
 This document describes what that means precisely, what it does not protect against, and how to report a problem.
 

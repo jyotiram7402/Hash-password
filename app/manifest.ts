@@ -3,7 +3,7 @@ import { APP_DESCRIPTION, APP_NAME } from '@/lib/config'
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: `${APP_NAME} Password Vault`,
+    name: `${APP_NAME} — free password manager`,
     short_name: APP_NAME,
     description: APP_DESCRIPTION,
     start_url: '/vault',
