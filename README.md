@@ -192,6 +192,8 @@ Use a personal mailbox with two-factor for these accounts and for your vault sig
 
 **6. Supabase.** Free projects pause after about a week without activity (restore them from the dashboard). Even with sign-ups off, anyone can ask for a password reset for your address; a burst of those uses up the hourly email budget and delays your own reset email for an hour. Nothing is lost, and sign-in itself is unaffected.
 
+**7. Watch for blocked attacks.** The site's security policy blocks any script it didn't ship, and every block is written to your Vercel logs: open the project in Vercel → **Logs**, and search for `csp-violation`. An occasional line is normal (old browsers, unusual add-ons). Many `script-src` lines from your own pages in a short time mean someone is trying to inject code: check what changed recently, and rotate your vault key if you have any doubt.
+
 ---
 
 ## First run
