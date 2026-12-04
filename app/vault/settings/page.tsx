@@ -3,6 +3,7 @@ import { SecurityStatus } from '@/components/settings/security-status'
 import { SecuritySection } from '@/components/settings/security-section'
 import { MasterPasswordSection } from '@/components/settings/master-password-section'
 import { RecoverySection } from '@/components/settings/recovery-section'
+import { RotateKeySection } from '@/components/settings/rotate-key-section'
 import { QuickUnlockSection } from '@/components/settings/quick-unlock-section'
 import { TwoFactorSection } from '@/components/settings/two-factor-section'
 import { DataSection } from '@/components/settings/data-section'
@@ -28,6 +29,7 @@ export default function VaultSettingsPage() {
         <SecuritySection />
         <MasterPasswordSection />
         <RecoverySection />
+        <RotateKeySection />
         <QuickUnlockSection />
         <TwoFactorSection />
         <DataSection />
