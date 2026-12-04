@@ -118,10 +118,11 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
       'This vault has reached its storage limit of 100 MB. Delete some items, or shorten long notes.',
     )
   }
-  // A database function or table this version of the app uses doesn't exist
-  // yet: the project was set up from an older schema.sql.
+  // A database function, table or column this version of the app uses doesn't
+  // exist yet: the project was set up from an older schema.sql.
   if (
     code === 'PGRST202' ||
+    code === 'PGRST204' ||
     code === 'PGRST205' ||
     message.includes('could not find the function') ||
     message.includes('could not find the table')
@@ -474,18 +475,27 @@ export async function deleteAllPasskeys(
 export interface NextItemInsert {
   id: string
   user_id: string
+  attempt_id: string
   ciphertext: string
   iv: string
   enc_version: number
   source_updated_at: string
 }
 
-/** Empty the rotation staging table, e.g. what an interrupted attempt left. */
+/**
+ * Clear rotation staging rows. Without an attempt id, every row of this
+ * account: how each new attempt starts, so nothing an interrupted one left
+ * can get in its way (one still running elsewhere then fails at its commit,
+ * which takes only its own rows). With one, only that attempt's rows: how a
+ * failed attempt tidies up without touching a newer one.
+ */
 export async function clearNextItemRows(
   supabase: SupabaseBrowserClient,
   userId: string,
+  attemptId?: string,
 ): Promise<void> {
-  const { error } = await supabase.from('vault_items_next').delete().eq('user_id', userId)
+  const mine = supabase.from('vault_items_next').delete().eq('user_id', userId)
+  const { error } = await (attemptId ? mine.eq('attempt_id', attemptId) : mine)
   if (error) throwVaultError(error, 'Couldn’t prepare the re-encryption.')
 }
 
@@ -495,6 +505,18 @@ export async function insertNextItemRows(
 ): Promise<void> {
   if (rows.length === 0) return
   const { error } = await supabase.from('vault_items_next').insert([...rows])
+  // A copy of the same item is already staged, or staging passed the item
+  // limit, which one attempt alone never reaches (it stages one row per live
+  // item, and starts from empty): another tab or device started rotating
+  // meanwhile. Only one of them can finish.
+  if (
+    error?.code === '23505' ||
+    (error?.message ?? '').toLowerCase().includes('item limit reached')
+  ) {
+    throw new VaultRequestError(
+      'Your vault key is being rotated in another tab or on another device as well, so this one stopped. Nothing was changed. Let the other one finish, or try again in a few minutes.',
+    )
+  }
   if (error) throwVaultError(error, 'Couldn’t upload the re-encrypted items.')
 }
 
@@ -515,15 +537,20 @@ export interface RotationIdentity {
   private_key_iv: string
 }
 
-/** Swap the staged items and the new keyset in, in one transaction. Returns the new key_version. */
+/**
+ * Swap this attempt's staged items and the new keyset in, in one transaction.
+ * Returns the new key_version.
+ */
 export async function commitVaultRotation(
   supabase: SupabaseBrowserClient,
   expectedKeyVersion: number,
+  attemptId: string,
   keyset: RotationKeyset,
   identity: RotationIdentity | null = null,
 ): Promise<number> {
   const { data, error } = await supabase.rpc('commit_vault_rotation', {
     expected_key_version: expectedKeyVersion,
+    rotation_attempt: attemptId,
     new_kdf_salt: keyset.kdf_salt,
     new_kdf_memory_kib: keyset.kdf_memory_kib,
     new_kdf_iterations: keyset.kdf_iterations,

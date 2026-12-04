@@ -42,11 +42,14 @@ import { noteUnsavedRecoveryKey } from '@/lib/vault/unsaved-recovery-key'
  *     under a NEW Recovery Key, and round-trip both wraps (invariant 4).
  *  4. Re-encrypt every item under the new key; encryptItem decrypts each one
  *     again and compares before it is accepted.
- *  5. Upload the re-encrypted items to the staging table, in batches.
- *  6. commit_vault_rotation() swaps them and the keyset in, in ONE
- *     transaction, and only if nothing changed meanwhile. Until that moment
- *     the live vault is untouched; if anything fails, the staging rows are
- *     cleared and the old key keeps working. The emergency-access private
+ *  5. Upload the re-encrypted items to the staging table, in batches, every
+ *     row marked with this attempt's random id.
+ *  6. commit_vault_rotation() swaps this attempt's rows and the keyset in, in
+ *     ONE transaction, and only if nothing changed meanwhile. Rows another
+ *     tab or device staged under a different new key are never mixed in: two
+ *     rotations at once can each fail, never combine. Until that moment the
+ *     live vault is untouched; if anything fails, this attempt's staging rows
+ *     are cleared and the old key keeps working. The emergency-access private
  *     key, sealed with the vault key, is re-sealed and swapped in with them,
  *     and every emergency contact this person confirmed has to be confirmed
  *     again (their copy holds the old key).
@@ -171,6 +174,10 @@ export async function rotateVaultKey(options: {
   // The emergency-access private key moves to the new key with everything else.
   const identity = await resealIdentity(supabase, userId, currentKey, sessionKey)
 
+  // Marks every row this attempt stages, so the commit takes only rows sealed
+  // under this new key, never a mix with another tab's or device's attempt.
+  const attemptId = crypto.randomUUID()
+
   // 4. Every item under the new key. Same ids, so the same AAD.
   const staged: NextItemInsert[] = []
   for (let start = 0; start < rows.length; start += BATCH) {
@@ -180,7 +187,7 @@ export async function rotateVaultKey(options: {
         const payload = payloads[start + index]
         if (!payload) throw new RotationBlockedError(1)
         return encryptItem(sessionKey, userId, row.id, payload).then((encrypted) =>
-          toNextRow(row.id, userId, encrypted, row.updated_at),
+          toNextRow(row.id, userId, encrypted, row.updated_at, attemptId),
         )
       }),
     )
@@ -199,7 +206,8 @@ export async function rotateVaultKey(options: {
     recovery_wrapped_key_iv: recoveryWrapped.iv,
   }
 
-  // 5. Upload to staging, starting from empty.
+  // 5. Upload to staging, starting from empty: whatever an interrupted
+  // attempt left is cleared first (lib/vault/api.ts → clearNextItemRows).
   try {
     report('uploading', 0, staged.length)
     await clearNextItemRows(supabase, userId)
@@ -208,9 +216,9 @@ export async function rotateVaultKey(options: {
       report('uploading', Math.min(start + UPLOAD_BATCH, staged.length), staged.length)
     }
   } catch (cause) {
-    // Nothing live changed. Tidy the staging rows; failing to is harmless,
-    // the next attempt starts by clearing them anyway.
-    await clearNextItemRows(supabase, userId).catch(() => undefined)
+    // Nothing live changed. Tidy this attempt's rows only, so a newer attempt
+    // in another tab keeps its own; failing to is harmless, they expire.
+    await clearNextItemRows(supabase, userId, attemptId).catch(() => undefined)
     throw cause
   }
 
@@ -220,14 +228,14 @@ export async function rotateVaultKey(options: {
   report('saving')
   await noteUnsavedRecoveryKey(userId, newKeyset.recovery_wrapped_key)
   try {
-    await commitVaultRotation(supabase, keyset.key_version, newKeyset, identity)
+    await commitVaultRotation(supabase, keyset.key_version, attemptId, newKeyset, identity)
   } catch (cause) {
     const landed = await rotationLanded(supabase, userId, newKeyset.recovery_wrapped_key)
     if (landed === null) throw new RotationUnclearError()
     if (!landed) {
       // Nothing live changed. The note can stay: it only holds the digest
       // of a key that never reached the server, so it can't match anything.
-      await clearNextItemRows(supabase, userId).catch(() => undefined)
+      await clearNextItemRows(supabase, userId, attemptId).catch(() => undefined)
       throw cause
     }
     // The swap went through and only its answer was lost: carry on, so the
