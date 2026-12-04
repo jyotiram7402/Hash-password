@@ -102,6 +102,43 @@ create table if not exists public.vault_shares (
 );
 alter table public.vault_shares enable row level security;
 revoke all on table public.vault_shares from anon, authenticated;
+
+-- Emergency access, part 1: each person's ECDH P-256 key pair. The public
+-- half as it is; the private half sealed with the owner's own vault key.
+create table if not exists public.vault_identities (
+  user_id        uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  public_key     text not null check (char_length(public_key) between 80 and 400),
+  private_key    text not null check (char_length(private_key) between 40 and 2000),
+  private_key_iv text not null check (char_length(private_key_iv) = 16),
+  created_at     timestamptz not null default now()
+);
+alter table public.vault_identities enable row level security;
+revoke all on table public.vault_identities from anon, authenticated;
+
+-- Emergency access, part 2: one row per trusted contact. Two people use each
+-- row, so it has no table privileges and no policies at all: every read and
+-- write goes through the ea_* functions below, which check who is asking.
+-- wrapped_key is the grantor's vault key wrapped for the contact; the server
+-- holds it but has no key that opens it.
+create table if not exists public.emergency_grants (
+  id                   uuid primary key default gen_random_uuid(),
+  grantor_id           uuid not null references auth.users (id) on delete cascade,
+  grantor_email        text not null,
+  grantee_email        text not null check (char_length(grantee_email) between 3 and 320),
+  grantee_id           uuid references auth.users (id) on delete cascade,
+  wait_days            integer not null check (wait_days between 1 and 30),
+  status               text not null default 'invited'
+                         check (status in ('invited', 'accepted', 'confirmed', 'requested', 'released')),
+  wrapped_key          text check (wrapped_key is null or char_length(wrapped_key) between 40 and 200),
+  wrapped_key_iv       text check (wrapped_key_iv is null or char_length(wrapped_key_iv) = 16),
+  ephemeral_public_key text check (ephemeral_public_key is null or char_length(ephemeral_public_key) between 80 and 400),
+  key_fingerprint      text check (key_fingerprint is null or char_length(key_fingerprint) <= 40),
+  requested_at         timestamptz,
+  created_at           timestamptz not null default now(),
+  unique (grantor_id, grantee_email)
+);
+alter table public.emergency_grants enable row level security;
+revoke all on table public.emergency_grants from anon, authenticated;
 -- WebAuthn allows credential ids of up to 1023 bytes, which is 1364 characters
 -- in base64url; the original cap of 1024 characters was below that. CREATE
 -- TABLE IF NOT EXISTS never changes an existing table, so the cap is re-applied
@@ -257,6 +294,9 @@ revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys
 grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next to authenticated;
 -- No update on share links: views and expiry change only through open_share().
 grant select, insert, delete on table public.vault_shares to authenticated;
+revoke all on table public.vault_identities, public.emergency_grants from anon, authenticated;
+grant select, insert, update, delete on table public.vault_identities to authenticated;
+-- emergency_grants: deliberately nothing. See the ea_* functions.
 
 -- Anything created in public later (the SQL editor runs as postgres) starts
 -- closed to anon as well, instead of inheriting Supabase's open default. The
@@ -275,7 +315,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['vault_keys', 'vault_items', 'vault_passkeys', 'vault_items_next', 'vault_shares'] loop
+  foreach t in array array['vault_keys', 'vault_items', 'vault_passkeys', 'vault_items_next', 'vault_shares', 'vault_identities'] loop
     execute format('alter table public.%I enable row level security', t);
 
     execute format('drop policy if exists owner_select on public.%I', t);
@@ -359,7 +399,57 @@ grant execute on function public.delete_my_account() to authenticated;
 --   * every live item has exactly one staged copy and nothing extra;
 --   * no live item changed since it was read for re-encryption.
 -- Quick-unlock wrappers hold the old key, so they are removed; the staging
--- rows are cleared. Returns the new key_version.
+-- rows are cleared. The emergency-access private key (sealed with the vault
+-- key) is re-sealed with the new one when the browser sends it; when it
+-- doesn't (an older tab, or a key that could no longer be opened), the key
+-- pair is deleted, because nothing could ever open it again. Every trusted
+-- contact this person had confirmed goes back to "accepted": their wrapped
+-- copy holds the old key, so they need confirming again.
+-- Returns the new key_version.
+
+-- emergency_grants has no table privileges, so the invoker-rights commit
+-- reaches it through this one narrow definer function.
+create or replace function private.ea_after_rotation(identity_kept boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  update public.emergency_grants e
+     set status = 'accepted',
+         wrapped_key = null,
+         wrapped_key_iv = null,
+         ephemeral_public_key = null,
+         key_fingerprint = null,
+         requested_at = null
+   where e.grantor_id = auth.uid()
+     and e.status in ('confirmed', 'requested', 'released');
+  if not identity_kept then
+    -- Wrapped for a key pair that is gone: they accept again with a new one.
+    update public.emergency_grants e
+       set grantee_id = null,
+           status = 'invited',
+           wrapped_key = null,
+           wrapped_key_iv = null,
+           ephemeral_public_key = null,
+           key_fingerprint = null,
+           requested_at = null
+     where e.grantee_id = auth.uid();
+  end if;
+end;
+$$;
+
+revoke all on function private.ea_after_rotation(boolean) from public;
+grant execute on function private.ea_after_rotation(boolean) to authenticated;
+
+-- The first version took nine arguments; a second signature would make every
+-- call ambiguous, so it goes before the new one is made.
+drop function if exists public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text);
+
 create or replace function public.commit_vault_rotation(
   expected_key_version integer,
   new_kdf_salt text,
@@ -369,7 +459,9 @@ create or replace function public.commit_vault_rotation(
   new_wrapped_key text,
   new_wrapped_key_iv text,
   new_recovery_wrapped_key text,
-  new_recovery_wrapped_key_iv text
+  new_recovery_wrapped_key_iv text,
+  new_identity_private_key text default null,
+  new_identity_private_key_iv text default null
 )
 returns integer
 language plpgsql
@@ -434,12 +526,23 @@ begin
   delete from public.vault_items_next where user_id = uid;
   delete from public.vault_passkeys where user_id = uid;
 
+  if new_identity_private_key is not null and new_identity_private_key_iv is not null then
+    update public.vault_identities
+       set private_key = new_identity_private_key,
+           private_key_iv = new_identity_private_key_iv
+     where user_id = uid;
+    perform private.ea_after_rotation(true);
+  else
+    delete from public.vault_identities where user_id = uid;
+    perform private.ea_after_rotation(false);
+  end if;
+
   return next_version;
 end;
 $$;
 
-revoke all on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text) from public, anon;
-grant execute on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text) to authenticated;
+revoke all on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text, text, text) from public, anon;
+grant execute on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text, text, text) to authenticated;
 
 -- ---------- Share links (opened by anyone holding the link) ----------
 
@@ -500,6 +603,405 @@ revoke all on function public.peek_share(uuid) from public;
 revoke all on function public.open_share(uuid) from public;
 grant execute on function public.peek_share(uuid) to anon, authenticated;
 grant execute on function public.open_share(uuid) to anon, authenticated;
+
+-- ---------- Emergency access (Settings → Emergency access) ----------
+--
+-- The grantor invites a contact by email and sets a waiting period. The
+-- contact accepts (from their own account, with that email). The grantor
+-- confirms, which wraps their vault key for the contact's public key. Later
+-- the contact can request access: the grantor sees the request the next time
+-- they open their vault, and can refuse or allow it at once. If they do
+-- nothing, the contact gets the wrapped key when the waiting period ends, and
+-- can then read the grantor's vault (read-only, in their own browser).
+--
+-- All of it goes through these functions, each of which checks who is asking
+-- and that two-factor (if set up) was passed. The server enforces the
+-- waiting period; it can't open anything, because it holds no private key.
+
+-- Only ever called from the definer functions below, so nobody else needs
+-- to execute these two.
+create or replace function private.ea_caller()
+returns uuid
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null
+     or not private.mfa_requirement_met()
+     or coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false) then
+    raise exception 'Two-factor verification required';
+  end if;
+  return auth.uid();
+end;
+$$;
+
+-- The caller's email address, from auth.users rather than the token, and
+-- only once it has been confirmed. An invitation belongs to whoever really
+-- owns that mailbox: with email confirmation off, anyone could otherwise
+-- sign up under the address and pick it up. '' when there is none.
+create or replace function private.ea_my_email()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  found_email text;
+begin
+  select lower(u.email) into found_email
+    from auth.users u
+   where u.id = auth.uid() and u.email_confirmed_at is not null;
+  return coalesce(found_email, '');
+end;
+$$;
+
+revoke all on function private.ea_caller() from public;
+revoke all on function private.ea_my_email() from public;
+
+-- Grantor: invite someone. At most five contacts; never yourself.
+create or replace function public.ea_invite(contact_email text, days integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+  me text := private.ea_my_email();
+  target text := lower(trim(coalesce(contact_email, '')));
+  new_id uuid;
+begin
+  if me = '' then
+    raise exception 'Emergency access needs a confirmed email';
+  end if;
+  if target !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then
+    raise exception 'Emergency contact email is not valid';
+  end if;
+  if target = me then
+    raise exception 'Emergency contact cannot be yourself';
+  end if;
+  if days is null or days < 1 or days > 30 then
+    raise exception 'Emergency waiting period must be 1 to 30 days';
+  end if;
+  if (select count(*) from public.emergency_grants e where e.grantor_id = uid) >= 5 then
+    raise exception 'Emergency contact limit reached (5)';
+  end if;
+  if exists (select 1 from public.emergency_grants e where e.grantor_id = uid and e.grantee_email = target) then
+    raise exception 'Emergency contact already added';
+  end if;
+  insert into public.emergency_grants (grantor_id, grantor_email, grantee_email, wait_days)
+  values (uid, me, target, days)
+  returning id into new_id;
+  return new_id;
+end;
+$$;
+
+-- Both sides: every grant this person is part of, without any key material.
+create or replace function public.ea_list()
+returns table (
+  grant_id uuid,
+  my_role text,
+  grantor_email text,
+  grantee_email text,
+  status text,
+  wait_days integer,
+  requested_at timestamptz,
+  release_at timestamptz,
+  key_fingerprint text,
+  created_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+  me text := private.ea_my_email();
+begin
+  return query
+    select e.id,
+           case when e.grantor_id = uid then 'grantor' else 'grantee' end,
+           e.grantor_email,
+           e.grantee_email,
+           e.status,
+           e.wait_days,
+           e.requested_at,
+           case when e.requested_at is null then null
+                else e.requested_at + make_interval(days => e.wait_days) end,
+           e.key_fingerprint,
+           e.created_at
+      from public.emergency_grants e
+     where e.grantor_id = uid
+        or e.grantee_id = uid
+        or (e.grantee_id is null and e.grantee_email = me)
+     order by e.created_at;
+end;
+$$;
+
+-- Contact: accept an invitation sent to their email. Needs their key pair.
+create or replace function public.ea_accept(grant_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+  me text := private.ea_my_email();
+begin
+  if not exists (select 1 from public.vault_identities i where i.user_id = uid) then
+    raise exception 'Emergency key missing';
+  end if;
+  update public.emergency_grants e
+     set grantee_id = uid, status = 'accepted'
+   where e.id = grant_id
+     and e.status = 'invited'
+     and e.grantee_id is null
+     and e.grantee_email = me
+     and e.grantor_id <> uid;
+  if not found then
+    raise exception 'Emergency invitation is no longer open';
+  end if;
+end;
+$$;
+
+-- Either side: remove the grant entirely. For a contact who had access, the
+-- only way to make sure it's gone for good is Rotate vault key.
+create or replace function public.ea_remove(grant_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+  me text := private.ea_my_email();
+begin
+  delete from public.emergency_grants e
+   where e.id = grant_id
+     and (e.grantor_id = uid or e.grantee_id = uid or (e.grantee_id is null and e.grantee_email = me));
+end;
+$$;
+
+-- Grantor: the contact's public key, to wrap the vault key for.
+create or replace function public.ea_grantee_key(grant_id uuid)
+returns table (public_key text, grantee_id uuid)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  return query
+    select i.public_key, e.grantee_id
+      from public.emergency_grants e
+      join public.vault_identities i on i.user_id = e.grantee_id
+     where e.id = grant_id and e.grantor_id = uid and e.status = 'accepted';
+end;
+$$;
+
+-- Grantor: store the vault key wrapped for the contact. Refused when the
+-- vault key has been rotated since the browser unwrapped it: the contact
+-- would be handed a key that opens nothing. The row stays locked, so a
+-- rotation can't slip in before this commits (it resets the grant after).
+create or replace function public.ea_confirm(
+  grant_id uuid,
+  wrapped text,
+  wrapped_iv text,
+  ephemeral text,
+  fingerprint text,
+  expected_key_version integer
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  perform 1
+    from public.vault_keys k
+   where k.user_id = uid and k.key_version = expected_key_version
+     for share;
+  if not found then
+    raise exception 'Vault changed on another device';
+  end if;
+  update public.emergency_grants e
+     set wrapped_key = wrapped,
+         wrapped_key_iv = wrapped_iv,
+         ephemeral_public_key = ephemeral,
+         key_fingerprint = fingerprint,
+         status = 'confirmed',
+         requested_at = null
+   where e.id = grant_id and e.grantor_id = uid and e.status = 'accepted';
+  if not found then
+    raise exception 'Emergency contact is not waiting for confirmation';
+  end if;
+end;
+$$;
+
+-- Contact: ask for access. The waiting period starts now.
+create or replace function public.ea_request(grant_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  update public.emergency_grants e
+     set status = 'requested', requested_at = now()
+   where e.id = grant_id and e.grantee_id = uid and e.status = 'confirmed';
+  if not found then
+    raise exception 'Emergency access cannot be requested yet';
+  end if;
+end;
+$$;
+
+-- Grantor: allow a request at once, or refuse it (and take back access that
+-- was already given, from now on).
+create or replace function public.ea_respond(grant_id uuid, approve boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  if approve then
+    update public.emergency_grants e
+       set status = 'released'
+     where e.id = grant_id and e.grantor_id = uid and e.status = 'requested';
+  else
+    update public.emergency_grants e
+       set status = 'confirmed', requested_at = null
+     where e.id = grant_id and e.grantor_id = uid and e.status in ('requested', 'released');
+  end if;
+  if not found then
+    raise exception 'Emergency request is no longer open';
+  end if;
+end;
+$$;
+
+-- Contact: once allowed, or once the waiting period has passed unrefused,
+-- the wrapped key and who it belongs to. Nothing before that.
+create or replace function public.ea_take(grant_id uuid)
+returns table (
+  grantor_id uuid,
+  grantor_email text,
+  wrapped_key text,
+  wrapped_key_iv text,
+  ephemeral_public_key text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+  grant_row public.emergency_grants%rowtype;
+begin
+  select * into grant_row
+    from public.emergency_grants e
+   where e.id = grant_id and e.grantee_id = uid
+     for update;
+  if not found then
+    return;
+  end if;
+
+  if grant_row.status = 'requested'
+     and now() >= grant_row.requested_at + make_interval(days => grant_row.wait_days) then
+    update public.emergency_grants e set status = 'released' where e.id = grant_id;
+    grant_row.status := 'released';
+  end if;
+  if grant_row.status <> 'released' or grant_row.wrapped_key is null then
+    return;
+  end if;
+
+  return query
+    select grant_row.grantor_id, grant_row.grantor_email, grant_row.wrapped_key,
+           grant_row.wrapped_key_iv, grant_row.ephemeral_public_key;
+end;
+$$;
+
+-- Contact, after release: the grantor's encrypted items, still ciphertext.
+create or replace function public.ea_items(grant_id uuid)
+returns table (id uuid, ciphertext text, iv text, enc_version smallint)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  return query
+    select i.id, i.ciphertext, i.iv, i.enc_version
+      from public.emergency_grants e
+      join public.vault_items i on i.user_id = e.grantor_id
+     where e.id = grant_id and e.grantee_id = uid and e.status = 'released'
+     order by i.created_at, i.id;
+end;
+$$;
+
+-- After Reset vault: this person's old key is gone, so their grants as
+-- grantor are deleted, their grants as contact go back to "invited" (their
+-- old key pair can't open anything wrapped for it), and their key pair is
+-- deleted. Runs with the rest of the reset.
+create or replace function public.ea_reset_mine()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := private.ea_caller();
+begin
+  delete from public.emergency_grants e where e.grantor_id = uid;
+  update public.emergency_grants e
+     set grantee_id = null,
+         status = 'invited',
+         wrapped_key = null,
+         wrapped_key_iv = null,
+         ephemeral_public_key = null,
+         key_fingerprint = null,
+         requested_at = null
+   where e.grantee_id = uid;
+  delete from public.vault_identities i where i.user_id = uid;
+end;
+$$;
+
+revoke all on function public.ea_invite(text, integer) from public, anon;
+revoke all on function public.ea_list() from public, anon;
+revoke all on function public.ea_accept(uuid) from public, anon;
+revoke all on function public.ea_remove(uuid) from public, anon;
+revoke all on function public.ea_grantee_key(uuid) from public, anon;
+revoke all on function public.ea_confirm(uuid, text, text, text, text, integer) from public, anon;
+revoke all on function public.ea_request(uuid) from public, anon;
+revoke all on function public.ea_respond(uuid, boolean) from public, anon;
+revoke all on function public.ea_take(uuid) from public, anon;
+revoke all on function public.ea_items(uuid) from public, anon;
+revoke all on function public.ea_reset_mine() from public, anon;
+grant execute on function public.ea_invite(text, integer) to authenticated;
+grant execute on function public.ea_list() to authenticated;
+grant execute on function public.ea_accept(uuid) to authenticated;
+grant execute on function public.ea_remove(uuid) to authenticated;
+grant execute on function public.ea_grantee_key(uuid) to authenticated;
+grant execute on function public.ea_confirm(uuid, text, text, text, text, integer) to authenticated;
+grant execute on function public.ea_request(uuid) to authenticated;
+grant execute on function public.ea_respond(uuid, boolean) to authenticated;
+grant execute on function public.ea_take(uuid) to authenticated;
+grant execute on function public.ea_items(uuid) to authenticated;
+grant execute on function public.ea_reset_mine() to authenticated;
 
 -- ---------- Signed-in devices (Settings → Signed-in devices) ----------
 

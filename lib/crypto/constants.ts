@@ -31,6 +31,11 @@ export function passkeyKekInfo(): string {
   return `${CRYPTO_PROTOCOL}:passkey-kek`
 }
 
+/** Emergency access: the key-encryption key both sides derive from ECDH. */
+export function emergencyKekInfo(): string {
+  return `${CRYPTO_PROTOCOL}:emergency-kek`
+}
+
 // ---------- AES-GCM additionalData (AAD) strings ----------
 
 /** Binds the wrapped vault key to this user. */
@@ -59,6 +64,19 @@ export function itemAad(userId: string, itemId: string, encVersion: number): str
 /** Encrypted backup files. */
 export function backupAad(): string {
   return `${CRYPTO_PROTOCOL}:backup`
+}
+
+/** A user's emergency-access private key, sealed with their own vault key. */
+export function identityKeyAad(userId: string): string {
+  return `${CRYPTO_PROTOCOL}:identity-key:${userId}`
+}
+
+/**
+ * A grantor's vault key, wrapped for one trusted contact, bound to the grant
+ * and to both people so it can't be replayed on another grant.
+ */
+export function emergencyVaultKeyAad(grantId: string, grantorId: string, granteeId: string): string {
+  return `${CRYPTO_PROTOCOL}:emergency-vault-key:${grantId}:${grantorId}:${granteeId}`
 }
 
 /**

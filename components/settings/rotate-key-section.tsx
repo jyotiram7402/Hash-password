@@ -182,7 +182,8 @@ export function RotateKeySection() {
           </div>
           <p className="text-sm text-ink-muted">
             Quick unlock was removed from every device, so set it up again if you use it. Other
-            devices were signed out; sign in there again when you need them.
+            devices were signed out; sign in there again when you need them. If you have emergency
+            contacts, confirm them again in Settings → Emergency access.
           </p>
           <div className="print-only print-root">{kitText}</div>
         </div>
@@ -209,6 +210,10 @@ export function RotateKeySection() {
               </li>
               <li>You get a new Recovery Key. The old one stops working.</li>
               <li>Quick unlock is removed from every device.</li>
+              <li>
+                Emergency contacts you confirmed need confirming again, and any copy of your vault
+                key they hold stops working.
+              </li>
               <li>Your other devices are signed out.</li>
               <li>If anything goes wrong before the end, nothing is changed.</li>
             </ul>

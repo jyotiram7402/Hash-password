@@ -40,9 +40,10 @@ export class VaultKeyChangedError extends Error {
  * Checked before every item write. After "Rotate vault key" on another
  * device, this tab still holds the old key; an item saved with it would be
  * unreadable for good (and an edit would destroy the item). One small read
- * per save is the price of never doing that.
+ * per save is the price of never doing that. Also used before sealing a new
+ * emergency-access key pair with the vault key (lib/vault/emergency.ts).
  */
-async function assertKeysetCurrent(supabase: SupabaseBrowserClient, userId: string): Promise<void> {
+export async function assertKeysetCurrent(supabase: SupabaseBrowserClient, userId: string): Promise<void> {
   const expected = getSnapshot().keyset?.key_version
   if (expected === undefined) return
   const current = await fetchKeyVersion(supabase, userId)

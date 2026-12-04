@@ -1,6 +1,10 @@
 import type { SupabaseBrowserClient } from '@/lib/supabase/client'
 import type {
   EncryptedItemRow,
+  GrantItemRow,
+  GrantKeyRow,
+  GrantRow,
+  IdentityRow,
   KeysetRow,
   OpenedShareRow,
   PasskeyRow,
@@ -84,6 +88,23 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
       'Not every item was re-encrypted in time, so nothing was changed. Try again.',
     )
   }
+  // Emergency access refusals, in the app's own words.
+  const emergency: [string, string][] = [
+    ['emergency access needs a confirmed email', 'Emergency access needs a confirmed email address on your account.'],
+    ['emergency contact email is not valid', 'That doesn’t look like a valid email address.'],
+    ['emergency contact cannot be yourself', 'You can’t add yourself as an emergency contact.'],
+    ['emergency waiting period must be', 'Choose a waiting period of 1 to 30 days.'],
+    ['emergency contact limit reached', 'You can have up to 5 emergency contacts. Remove one first.'],
+    ['emergency contact already added', 'That person is already one of your emergency contacts.'],
+    ['emergency key missing', 'Your emergency key isn’t set up yet. Reload Settings and try again.'],
+    ['emergency invitation is no longer open', 'That invitation is no longer open. Ask them to send a new one.'],
+    ['emergency contact is not waiting for confirmation', 'That contact isn’t waiting for confirmation any more. Reload Settings.'],
+    ['emergency access cannot be requested yet', 'You can’t request access yet: they haven’t confirmed you, or a request is already open.'],
+    ['emergency request is no longer open', 'That request is no longer open. Reload Settings.'],
+  ]
+  for (const [match, friendly] of emergency) {
+    if (message.includes(match)) throw new VaultRequestError(friendly)
+  }
   if (message.includes('share link limit reached')) {
     throw new VaultRequestError(
       'You have 50 share links open. Revoke some in Settings → Shared links, then try again.',
@@ -97,9 +118,14 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
       'This vault has reached its storage limit of 100 MB. Delete some items, or shorten long notes.',
     )
   }
-  // A database function this version of the app calls doesn't exist yet: the
-  // project was set up from an older schema.sql.
-  if (code === 'PGRST202' || message.includes('could not find the function')) {
+  // A database function or table this version of the app uses doesn't exist
+  // yet: the project was set up from an older schema.sql.
+  if (
+    code === 'PGRST202' ||
+    code === 'PGRST205' ||
+    message.includes('could not find the function') ||
+    message.includes('could not find the table')
+  ) {
     throw new VaultRequestError(
       'This needs the latest database setup. In Supabase, run supabase/schema.sql again, then reload.',
     )
@@ -454,11 +480,18 @@ export interface RotationKeyset {
   recovery_wrapped_key_iv: string
 }
 
+/** The emergency-access private key, re-sealed under the new vault key. */
+export interface RotationIdentity {
+  private_key: string
+  private_key_iv: string
+}
+
 /** Swap the staged items and the new keyset in, in one transaction. Returns the new key_version. */
 export async function commitVaultRotation(
   supabase: SupabaseBrowserClient,
   expectedKeyVersion: number,
   keyset: RotationKeyset,
+  identity: RotationIdentity | null = null,
 ): Promise<number> {
   const { data, error } = await supabase.rpc('commit_vault_rotation', {
     expected_key_version: expectedKeyVersion,
@@ -470,12 +503,149 @@ export async function commitVaultRotation(
     new_wrapped_key_iv: keyset.wrapped_key_iv,
     new_recovery_wrapped_key: keyset.recovery_wrapped_key,
     new_recovery_wrapped_key_iv: keyset.recovery_wrapped_key_iv,
+    new_identity_private_key: identity?.private_key ?? null,
+    new_identity_private_key_iv: identity?.private_key_iv ?? null,
   })
   if (error) throwVaultError(error, 'Couldn’t save the new key. Nothing was changed.')
   if (typeof data !== 'number') {
     throw new VaultRequestError('The server didn’t confirm the new key. Reload before doing anything else.')
   }
   return data
+}
+
+// ------------------------------------------------------- emergency access ----
+
+export async function fetchIdentity(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+): Promise<IdentityRow | null> {
+  const { data, error } = await supabase
+    .from('vault_identities')
+    .select('user_id, public_key, private_key, private_key_iv, created_at')
+    .eq('user_id', userId)
+    .maybeSingle()
+  if (error) throwVaultError(error, 'Couldn’t load your emergency key.')
+  return asRow<IdentityRow>(data)
+}
+
+export async function insertIdentity(
+  supabase: SupabaseBrowserClient,
+  row: { user_id: string; public_key: string; private_key: string; private_key_iv: string },
+): Promise<void> {
+  const { error } = await supabase.from('vault_identities').insert(row)
+  if (error) throwVaultError(error, 'Couldn’t save your emergency key.')
+}
+
+export async function fetchGrants(supabase: SupabaseBrowserClient): Promise<GrantRow[]> {
+  const { data, error } = await supabase.rpc('ea_list')
+  if (error) throwVaultError(error, 'Couldn’t load emergency access.')
+  return asRows<GrantRow>(data)
+}
+
+export async function inviteContact(
+  supabase: SupabaseBrowserClient,
+  email: string,
+  days: number,
+): Promise<void> {
+  const { error } = await supabase.rpc('ea_invite', { contact_email: email, days })
+  if (error) throwVaultError(error, 'Couldn’t add that contact.')
+}
+
+async function grantCall(
+  supabase: SupabaseBrowserClient,
+  fn: string,
+  args: Record<string, unknown>,
+  fallback: string,
+): Promise<void> {
+  const { error } = await supabase.rpc(fn, args)
+  if (error) throwVaultError(error, fallback)
+}
+
+export const acceptGrant = (supabase: SupabaseBrowserClient, grantId: string) =>
+  grantCall(supabase, 'ea_accept', { grant_id: grantId }, 'Couldn’t accept that invitation.')
+
+export const removeGrant = (supabase: SupabaseBrowserClient, grantId: string) =>
+  grantCall(supabase, 'ea_remove', { grant_id: grantId }, 'Couldn’t remove that.')
+
+export const requestGrant = (supabase: SupabaseBrowserClient, grantId: string) =>
+  grantCall(supabase, 'ea_request', { grant_id: grantId }, 'Couldn’t send the request.')
+
+export const respondToGrant = (supabase: SupabaseBrowserClient, grantId: string, approve: boolean) =>
+  grantCall(supabase, 'ea_respond', { grant_id: grantId, approve }, 'Couldn’t answer that request.')
+
+/** Refused when the vault key moved past `keyVersion`: the wrap would open nothing. */
+export const confirmGrant = (
+  supabase: SupabaseBrowserClient,
+  grantId: string,
+  wrapped: { wrapped: string; iv: string; ephemeralPublicKey: string; fingerprint: string },
+  keyVersion: number,
+) =>
+  grantCall(
+    supabase,
+    'ea_confirm',
+    {
+      grant_id: grantId,
+      wrapped: wrapped.wrapped,
+      wrapped_iv: wrapped.iv,
+      ephemeral: wrapped.ephemeralPublicKey,
+      fingerprint: wrapped.fingerprint,
+      expected_key_version: keyVersion,
+    },
+    'Couldn’t confirm that contact.',
+  )
+
+/** For the grantor: the contact's public key, while they wait to be confirmed. */
+export async function fetchGranteeKey(
+  supabase: SupabaseBrowserClient,
+  grantId: string,
+): Promise<{ public_key: string; grantee_id: string } | null> {
+  const { data, error } = await supabase.rpc('ea_grantee_key', { grant_id: grantId })
+  if (error) throwVaultError(error, 'Couldn’t load that contact’s key.')
+  return asRows<{ public_key: string; grantee_id: string }>(data)[0] ?? null
+}
+
+/** For the contact: the wrapped key, only once access is released. */
+export async function takeGrant(
+  supabase: SupabaseBrowserClient,
+  grantId: string,
+): Promise<GrantKeyRow | null> {
+  const { data, error } = await supabase.rpc('ea_take', { grant_id: grantId })
+  if (error) throwVaultError(error, 'Couldn’t open emergency access.')
+  return asRows<GrantKeyRow>(data)[0] ?? null
+}
+
+/** For the contact, after release: the grantor's items, still ciphertext, in pages. */
+export async function fetchGrantItems(
+  supabase: SupabaseBrowserClient,
+  grantId: string,
+): Promise<GrantItemRow[]> {
+  const all: GrantItemRow[] = []
+  let from = 0
+  for (;;) {
+    const { data, error } = await supabase
+      .rpc('ea_items', { grant_id: grantId })
+      .range(from, from + PAGE_SIZE - 1)
+    if (error) throwVaultError(error, 'Couldn’t load their items.')
+    const page = asRows<GrantItemRow>(data)
+    if (page.length === 0) break
+    all.push(...page)
+    from += page.length
+  }
+  return all
+}
+
+/**
+ * Part of Reset vault: the old key pair and every grant tied to the old key
+ * go. A project still on an older schema.sql has no emergency access to
+ * reset, so a missing function is not an error here.
+ */
+export async function resetMyEmergencyAccess(supabase: SupabaseBrowserClient): Promise<void> {
+  const { error } = await supabase.rpc('ea_reset_mine')
+  if (!error) return
+  if (error.code === 'PGRST202' || (error.message ?? '').toLowerCase().includes('could not find the function')) {
+    return
+  }
+  throwVaultError(error, 'Couldn’t reset emergency access.')
 }
 
 // ----------------------------------------------------------- share links ----

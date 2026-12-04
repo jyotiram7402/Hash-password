@@ -9,6 +9,7 @@ import {
   deleteAllItemRows,
   deleteAllPasskeys,
   deleteKeyset,
+  resetMyEmergencyAccess,
 } from '@/lib/vault/api'
 import { postSessionMessage } from '@/lib/vault/broadcast'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
@@ -125,6 +126,7 @@ export function DangerZone() {
         // the sign-in itself remains.
         await deleteAllItemRows(supabase, userId)
         await deleteAllPasskeys(supabase, userId)
+        await resetMyEmergencyAccess(supabase)
         await deleteKeyset(supabase, userId)
       }
 
