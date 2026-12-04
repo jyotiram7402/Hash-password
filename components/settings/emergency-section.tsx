@@ -301,10 +301,11 @@ export function EmergencySection() {
   }
 
   const respond = async (grant: GrantRow, approve: boolean) => {
+    if (!userId) return
     const hadAccess = accessOpen(grant, Date.now())
     setBusy(grant.grant_id)
     try {
-      const answered = await answerRequest(createClient(), grant.grant_id, approve)
+      const answered = await answerRequest(createClient(), userId, grant.grant_id, approve)
       if (answered) {
         toast({
           message: approve ? 'Access allowed' : hadAccess ? 'Access taken back' : 'Request refused',
