@@ -16,6 +16,7 @@ import { InstallPrompt } from '@/components/vault/install-prompt'
 import { BackupReminder } from '@/components/vault/backup-reminder'
 import { EmergencyBanner } from '@/components/vault/emergency-banner'
 import { RepromptHost } from '@/components/vault/reprompt-dialog'
+import { UnsavedRecoveryKeyBanner } from '@/components/vault/unsaved-recovery-key-banner'
 
 // Desktop-only extras: loaded the first time they are opened.
 const CommandPalette = lazy(() =>
@@ -164,8 +165,10 @@ export function AppShell({ onSignOut, notice, children }: AppShellProps) {
           </div>
         ) : null}
 
-        {/* Above the backup reminder: someone asking for the vault comes first. */}
+        {/* Most urgent first: someone asking for the vault, then a Recovery
+            Key that was replaced but never saved, then the backup reminder. */}
         <EmergencyBanner />
+        <UnsavedRecoveryKeyBanner />
         <BackupReminder />
 
         <main id="vault-main" className={cn('min-w-0 flex-1')}>

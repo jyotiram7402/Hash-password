@@ -27,7 +27,7 @@ import {
 } from '@/lib/password/strength'
 import { useBreachCheck } from '@/lib/password/use-breach-check'
 import { createClient } from '@/lib/supabase/client'
-import { fetchRawSample, updateKeyset } from '@/lib/vault/api'
+import { VaultRequestError, fetchRawSample, latestKeyset, updateKeyset } from '@/lib/vault/api'
 import { openVault } from '@/lib/vault/items'
 import { clearUnlockFailures } from '@/lib/vault/auto-lock'
 import { readSettings } from '@/lib/vault/settings'
@@ -86,6 +86,9 @@ export function RecoveryFlow({
    * state: React state is inspectable and ends up in DevTools snapshots.
    */
   const recoveredKeyRef = useRef<CryptoKey | null>(null)
+  // The keyset the Recovery Key was checked against, read fresh from the
+  // server (latestKeyset): its key_version guards the save in the next step.
+  const checkedKeysetRef = useRef<KeysetRow | null>(null)
   const savingRef = useRef(false)
 
   const strength = useMemo(
@@ -98,6 +101,7 @@ export function RecoveryFlow({
   const discardRecoveredKey = useCallback((why: 'timeout' | 'hidden') => {
     if (savingRef.current) return
     recoveredKeyRef.current = null
+    checkedKeysetRef.current = null
     setPassword('')
     setConfirm('')
     setDial('idle')
@@ -134,10 +138,13 @@ export function RecoveryFlow({
 
     try {
       const secret = decodeRecoveryKey(recoveryKey)
+      // Read now: a copy from before a key rotation elsewhere would refuse
+      // the new Recovery Key as a typo.
+      const current = await latestKeyset(createClient(), userId, keyset)
       const kek = await deriveRecoveryKek(secret)
       const vaultKey = await unwrapVaultKey(
-        keyset.recovery_wrapped_key,
-        keyset.recovery_wrapped_key_iv,
+        current.recovery_wrapped_key,
+        current.recovery_wrapped_key_iv,
         kek,
         recoveryVaultKeyAad(userId),
         true,
@@ -166,13 +173,16 @@ export function RecoveryFlow({
       }
 
       recoveredKeyRef.current = vaultKey
+      checkedKeysetRef.current = current
       setRecoveryKey('')
       setDial('idle')
       setStep('password')
     } catch (cause) {
       setDial('error')
       setError(
-        cause instanceof InvalidRecoveryKeyError || cause instanceof KeyMismatchError
+        cause instanceof InvalidRecoveryKeyError ||
+          cause instanceof KeyMismatchError ||
+          cause instanceof VaultRequestError
           ? cause.message
           : 'That recovery key didn’t work. Check for typos.',
       )
@@ -219,7 +229,8 @@ export function RecoveryFlow({
       await verifyWrappedKey(wrapped, kek, aad)
 
       const supabase = createClient()
-      const updated = await updateKeyset(supabase, userId, keyset.key_version, {
+      const checked = checkedKeysetRef.current ?? keyset
+      const updated = await updateKeyset(supabase, userId, checked.key_version, {
         kdf_salt: toBase64(salt),
         kdf_memory_kib: KDF_DEFAULTS.memoryKiB,
         kdf_iterations: KDF_DEFAULTS.iterations,

@@ -1,18 +1,18 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download, KeyRound, Printer } from 'lucide-react'
 import { APP_NAME } from '@/lib/config'
 import { siteUrl } from '@/lib/env'
 import { nextTwoFrames } from '@/lib/utils'
 import { WrongPasswordError } from '@/lib/crypto/keys'
 import { createClient } from '@/lib/supabase/client'
-import { holdLockOnHide } from '@/lib/vault/auto-lock'
+import { holdAutoLock, holdLockOnHide } from '@/lib/vault/auto-lock'
 import { postSessionMessage } from '@/lib/vault/broadcast'
 import { buildEmergencyKit, downloadEmergencyKit } from '@/lib/vault/export'
-import { openVault } from '@/lib/vault/items'
-import { rotateVaultKey, type RotationProgress } from '@/lib/vault/rotate'
-import { isUnlocked } from '@/lib/vault/store'
+import { RotationUnclearError, rotateVaultKey, type RotationProgress } from '@/lib/vault/rotate'
+import { lock } from '@/lib/vault/store'
+import { clearUnsavedRecoveryKey } from '@/lib/vault/unsaved-recovery-key'
 import { useVault } from '@/lib/vault/use-vault'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -31,10 +31,15 @@ import { SettingsSection } from '@/components/settings/section'
  * working), removes quick unlock everywhere (those wrappers hold the old key)
  * and signs out other devices, which can't read anything new anyway.
  *
- * Lock-on-hide is held for the whole flow: the rotation must finish, and the
- * new Recovery Key on screen must not be thrown away by a lock. If the vault
- * locks some other way meanwhile (the idle timer), the rotation still
- * completes, but the vault is not reopened: the next unlock uses the new key.
+ * The new Recovery Key comes first. While the rotation runs, no automatic
+ * lock may interrupt it (holdAutoLock); while the key is on screen,
+ * lock-on-hide is held so a print or save dialog can't throw it away. This
+ * tab keeps the old key until then, which can't save anything (every write
+ * checks key_version), and locks when the person presses "I've saved it" or
+ * leaves the page: the next unlock opens the new key. If the vault locks
+ * some other way first (the Lock button, another tab), the rotation still
+ * completes, and the note written before the swap makes the vault ask for a
+ * new Recovery Key after the next unlock (UnsavedRecoveryKeyBanner).
  */
 
 const PHASE_TEXT: Record<RotationProgress['phase'], string> = {
@@ -54,12 +59,32 @@ export function RotateKeySection() {
   const [error, setError] = useState<string | null>(null)
   const [progress, setProgress] = useState<RotationProgress | null>(null)
   const [created, setCreated] = useState<string | null>(null)
+  const mountedRef = useRef(false)
+  // Set once the rotation is done: from then on this tab holds a key that is
+  // no longer live, so leaving the page locks the vault.
+  const lockOnLeaveRef = useRef(false)
 
-  // Hold off lock-on-hide while rotating and while the new key is on screen.
   useEffect(() => {
-    if (!busy && !created) return
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (lockOnLeaveRef.current) lock('manual')
+    }
+  }, [])
+
+  // No automatic lock while rotating: a lock halfway would hide the new
+  // Recovery Key the moment it exists.
+  useEffect(() => {
+    if (!busy) return
+    return holdAutoLock()
+  }, [busy])
+
+  // While the new key is on screen, a print or save dialog can briefly hide
+  // the tab on some platforms; an immediate lock would throw the key away.
+  useEffect(() => {
+    if (!created) return
     return holdLockOnHide()
-  }, [busy, created])
+  }, [created])
 
   const site = siteUrl()
   const kitText = created
@@ -100,30 +125,33 @@ export function RotateKeySection() {
         onProgress: setProgress,
       })
       setPassword('')
-
-      // Reopen with the new key, unless the vault locked meanwhile.
-      if (isUnlocked()) {
-        await openVault({
-          supabase,
-          vaultKey: result.sessionKey,
-          userId,
-          email,
-          keyset: result.keyset,
-        })
-      }
-      // Other tabs here lock and unlock with the new key; other devices are
-      // signed out. Both best effort.
-      postSessionMessage({ type: 'lock' })
-      try {
-        await supabase.auth.signOut({ scope: 'others' })
-      } catch {
-        // Their next sync or save refuses anyway: the key version changed.
-      }
-
+      // The new Recovery Key reaches the screen before anything else runs.
       setCreated(result.recoveryKeyText)
       setOpen(false)
       toast({ message: 'Vault key rotated', tone: 'success' })
+
+      // Other tabs here lock and unlock with the new key; other devices are
+      // signed out. Both best effort: their next sync or save refuses
+      // anyway, because the key version changed.
+      postSessionMessage({ type: 'lock' })
+      void supabase.auth.signOut({ scope: 'others' }).catch(() => undefined)
+
+      // Still on screen: the vault stays open on the old key until the
+      // person is done with the new Recovery Key. If the page went away
+      // while the rotation ran (the vault locked, or the person moved on),
+      // the key can't be shown: lock now, and the vault asks for a new
+      // Recovery Key after the next unlock.
+      if (mountedRef.current) lockOnLeaveRef.current = true
+      else lock('manual')
     } catch (cause) {
+      if (cause instanceof RotationUnclearError) {
+        // This tab may now hold a key that is no longer live. Lock: the next
+        // unlock reads whichever keyset is on the server. A toast, because
+        // the lock takes this page away.
+        toast({ message: cause.message, tone: 'danger', duration: 15000 })
+        lock('manual')
+        return
+      }
       setError(
         cause instanceof WrongPasswordError
           ? 'That master password is wrong.'
@@ -135,6 +163,14 @@ export function RotateKeySection() {
       setBusy(false)
       setProgress(null)
     }
+  }
+
+  // Saved: nothing is owed any more, and the old key this tab still holds is
+  // put away. The next unlock opens the new one.
+  const handleSaved = () => {
+    if (userId) clearUnsavedRecoveryKey(userId)
+    setCreated(null)
+    lock('manual')
   }
 
   const percent =
@@ -176,14 +212,15 @@ export function RotateKeySection() {
               <Printer aria-hidden="true" className="size-4" />
               Print
             </Button>
-            <Button size="sm" variant="primary" onClick={() => setCreated(null)}>
+            <Button size="sm" variant="primary" onClick={handleSaved}>
               I’ve saved it
             </Button>
           </div>
           <p className="text-sm text-ink-muted">
-            Quick unlock was removed from every device, so set it up again if you use it. Other
-            devices were signed out; sign in there again when you need them. If you have emergency
-            contacts, confirm them again in Settings → Emergency access.
+            When you press “I’ve saved it”, your vault locks. Unlock it with your master password,
+            which hasn’t changed. Quick unlock was removed from every device, so set it up again if
+            you use it. Other devices were signed out; sign in there again when you need them. If you
+            have emergency contacts, confirm them again in Settings → Emergency access.
           </p>
           <div className="print-only print-root">{kitText}</div>
         </div>
@@ -214,7 +251,10 @@ export function RotateKeySection() {
                 Emergency contacts you confirmed need confirming again, and any copy of your vault
                 key they hold stops working.
               </li>
-              <li>Your other devices are signed out.</li>
+              <li>
+                Your other devices are signed out, and this one locks once you’ve saved the new
+                Recovery Key.
+              </li>
               <li>If anything goes wrong before the end, nothing is changed.</li>
             </ul>
           </div>
