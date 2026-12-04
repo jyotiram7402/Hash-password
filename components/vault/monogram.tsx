@@ -16,7 +16,7 @@ import { cn, stringHash } from '@/lib/utils'
  * so they need no re-check when the theme changes. Re-measure before adding one.
  */
 
-const COLOURS = [
+export const TILE_COLOURS = [
   '#5B3FD9', // violet
   '#1D1D1F', // ink
   '#0B63CE', // blue
@@ -36,7 +36,7 @@ export const TILE_TEXT = '#FFFFFF'
 
 /** The tile colour for an item: host where there is one, otherwise its title. */
 export function tileColour(seed: string): string {
-  return COLOURS[stringHash(seed) % COLOURS.length] ?? COLOURS[0]
+  return TILE_COLOURS[stringHash(seed) % TILE_COLOURS.length] ?? TILE_COLOURS[0]
 }
 
 const SIZES = {
