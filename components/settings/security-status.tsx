@@ -2,9 +2,16 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { CircleAlert, CircleCheck, ShieldCheck } from 'lucide-react'
-import { TAP_TARGET, cn } from '@/lib/utils'
+import { TAP_TARGET, cn, formatRelative } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import { fetchPasskeys } from '@/lib/vault/api'
+import {
+  BACKUP_INTERVAL_DAYS,
+  getBackupVersion,
+  getServerBackupVersion,
+  lastBackupAt,
+  subscribeBackup,
+} from '@/lib/vault/backup-reminder'
 import {
   autoLockLabel,
   clipboardLabel,
@@ -38,6 +45,10 @@ type Async<T> = { state: 'loading' } | { state: 'ready'; value: T }
 
 export function SecurityStatus() {
   const settings = useSyncExternalStore(subscribeSettings, readSettings, getServerSettings)
+  useSyncExternalStore(subscribeBackup, getBackupVersion, getServerBackupVersion)
+  const lastBackup = lastBackupAt()
+  const backupFresh =
+    lastBackup !== null && Date.now() - lastBackup <= BACKUP_INTERVAL_DAYS * 24 * 60 * 60 * 1000
   const { userId } = useVault()
   // How many verified authenticators: 0 is off, 1 is on with no backup.
   const [twoFactor, setTwoFactor] = useState<Async<number>>({ state: 'loading' })
@@ -136,6 +147,18 @@ export function SecurityStatus() {
           ? clipboardLabel(settings.clipboardSeconds)
           : 'Never — a copied password stays on the clipboard',
       href: '#security',
+    },
+    {
+      label: 'Encrypted backup',
+      ok: backupFresh,
+      value:
+        lastBackup === null
+          ? 'Never on this device — a free database can be removed if it stays paused too long (optional)'
+          : backupFresh
+            ? `Last on this device ${formatRelative(lastBackup)}`
+            : `Last on this device ${formatRelative(lastBackup)} — time for a fresh one (optional)`,
+      href: '#data',
+      optional: true,
     },
     {
       label: 'Quick unlock devices',

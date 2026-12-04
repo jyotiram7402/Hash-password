@@ -13,6 +13,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { NavRail } from '@/components/vault/nav-rail'
 import { BottomNav } from '@/components/vault/bottom-nav'
 import { InstallPrompt } from '@/components/vault/install-prompt'
+import { BackupReminder } from '@/components/vault/backup-reminder'
 import { RepromptHost } from '@/components/vault/reprompt-dialog'
 
 // Desktop-only extras: loaded the first time they are opened.
@@ -161,6 +162,8 @@ export function AppShell({ onSignOut, notice, children }: AppShellProps) {
             </button>
           </div>
         ) : null}
+
+        <BackupReminder />
 
         <main id="vault-main" className={cn('min-w-0 flex-1')}>
           {children}
