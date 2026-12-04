@@ -19,7 +19,7 @@ import {
 } from '@/lib/crypto/keys'
 import { generateRecoveryKey, recoveryKeyTail } from '@/lib/crypto/recovery-key'
 import { suggestMasterPassphrase } from '@/lib/password/generator'
-import { useBreachCheck } from '@/lib/password/use-breach-check'
+import { useMasterPasswordWarning } from '@/lib/password/use-master-password-warning'
 import {
   estimateStrength,
   masterPasswordCaution,
@@ -100,7 +100,7 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
     [password, email],
   )
   const caution = useMemo(() => masterPasswordCaution(password, email), [password, email])
-  const checkBreaches = useBreachCheck('warn')
+  const warnIfWeak = useMasterPasswordWarning(email)
 
   const site = siteUrl()
   const kitText = recoveryKeyText
@@ -156,17 +156,16 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
       setError('Please confirm you understand that nobody can reset your master password.')
       return
     }
-
-    setError(null)
-    setBusy(true)
-    const breached = await checkBreaches(password)
-    if (breached) {
-      setError(breached)
-      setBusy(false)
+    // On this device only: the master password is never sent anywhere.
+    const weak = warnIfWeak(password)
+    if (weak) {
+      setError(weak)
       void focusFirstInvalid(form)
       return
     }
 
+    setError(null)
+    setBusy(true)
     setDial('working')
     // Let the dial start turning before Argon2id blocks the main thread.
     await nextTwoFrames()

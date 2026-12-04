@@ -25,7 +25,7 @@ import {
   masterPasswordCaution,
   masterPasswordProblem,
 } from '@/lib/password/strength'
-import { useBreachCheck } from '@/lib/password/use-breach-check'
+import { useMasterPasswordWarning } from '@/lib/password/use-master-password-warning'
 import { createClient } from '@/lib/supabase/client'
 import { VaultRequestError, fetchRawSample, latestKeyset, updateKeyset } from '@/lib/vault/api'
 import { openVault } from '@/lib/vault/items'
@@ -90,16 +90,25 @@ export function RecoveryFlow({
   // server (latestKeyset): its key_version guards the save in the next step.
   const checkedKeysetRef = useRef<KeysetRow | null>(null)
   const savingRef = useRef(false)
+  // A discard that came due while the new password was being saved: the five
+  // minutes ran out, or the tab was hidden with lock-on-hide on. A save that
+  // succeeds drops the key itself; one that fails carries this out, rather
+  // than leaving the key, and a live form, on screen for whoever comes next.
+  const discardOwedRef = useRef<'timeout' | 'hidden' | null>(null)
 
   const strength = useMemo(
     () => estimateStrength(password, { email: email ?? undefined }),
     [password, email],
   )
   const caution = useMemo(() => masterPasswordCaution(password, email), [password, email])
-  const checkBreaches = useBreachCheck('warn')
+  const warnIfWeak = useMasterPasswordWarning(email)
 
   const discardRecoveredKey = useCallback((why: 'timeout' | 'hidden') => {
-    if (savingRef.current) return
+    if (savingRef.current) {
+      discardOwedRef.current = why
+      return
+    }
+    discardOwedRef.current = null
     recoveredKeyRef.current = null
     checkedKeysetRef.current = null
     setPassword('')
@@ -204,20 +213,19 @@ export function RecoveryFlow({
       void focusFirstInvalid(form)
       return
     }
-
-    setBusy(true)
-    setError(null)
-    // Held through the breach check too, so the five-minute timer can't close
-    // the vault while the check is still waiting on the network.
-    savingRef.current = true
-    const breached = await checkBreaches(password)
-    if (breached) {
-      savingRef.current = false
-      setError(breached)
-      setBusy(false)
+    // On this device only, and synchronous: the master password is never
+    // sent anywhere, and nothing waits on the network before the save.
+    const weak = warnIfWeak(password)
+    if (weak) {
+      setError(weak)
       void focusFirstInvalid(form)
       return
     }
+
+    setBusy(true)
+    setError(null)
+    // From here a discard that comes due waits for the save (discardOwedRef).
+    savingRef.current = true
     setDial('working')
     await nextTwoFrames()
 
@@ -265,11 +273,17 @@ export function RecoveryFlow({
       onUnlocked(failed)
     } catch (cause) {
       savingRef.current = false
+      setBusy(false)
+      const owed = discardOwedRef.current
+      if (owed) {
+        // Time ran out, or the tab was hidden, while this was saving.
+        discardRecoveredKey(owed)
+        return
+      }
       setDial('error')
       setError(
         cause instanceof Error ? cause.message : 'Couldn’t save your new master password.',
       )
-      setBusy(false)
     }
   }
 

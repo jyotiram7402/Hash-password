@@ -47,7 +47,7 @@ export function ResetForm() {
   const [error, setError] = useState<string | null>(null)
 
   const strength = useMemo(() => estimateStrength(password), [password])
-  const checkBreaches = useBreachCheck('block')
+  const checkBreaches = useBreachCheck()
 
   useEffect(() => {
     let active = true

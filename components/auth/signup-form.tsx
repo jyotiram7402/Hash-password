@@ -31,7 +31,7 @@ export function SignupForm() {
   const [cooldown, setCooldown] = useState(0)
 
   const strength = useMemo(() => estimateStrength(password, { email }), [password, email])
-  const checkBreaches = useBreachCheck('block')
+  const checkBreaches = useBreachCheck()
 
   useEffect(() => {
     if (cooldown <= 0) return

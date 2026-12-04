@@ -16,7 +16,7 @@ import {
   masterPasswordCaution,
   masterPasswordProblem,
 } from '@/lib/password/strength'
-import { useBreachCheck } from '@/lib/password/use-breach-check'
+import { useMasterPasswordWarning } from '@/lib/password/use-master-password-warning'
 import { createClient } from '@/lib/supabase/client'
 import { updateKeyset } from '@/lib/vault/api'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
@@ -49,7 +49,7 @@ export function MasterPasswordSection() {
     [next, email],
   )
   const caution = useMemo(() => masterPasswordCaution(next, email), [next, email])
-  const checkBreaches = useBreachCheck('warn')
+  const warnIfWeak = useMasterPasswordWarning(email)
 
   const reset = () => {
     setCurrent('')
@@ -75,16 +75,16 @@ export function MasterPasswordSection() {
       void focusFirstInvalid(form)
       return
     }
-
-    setBusy(true)
-    setError(null)
-    const breached = await checkBreaches(next)
-    if (breached) {
-      setError(breached)
-      setBusy(false)
+    // On this device only: the master password is never sent anywhere.
+    const weak = warnIfWeak(next)
+    if (weak) {
+      setError(weak)
       void focusFirstInvalid(form)
       return
     }
+
+    setBusy(true)
+    setError(null)
     await nextTwoFrames()
 
     try {

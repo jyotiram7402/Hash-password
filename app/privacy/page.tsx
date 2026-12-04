@@ -61,9 +61,12 @@ export default function PrivacyPage() {
           </p>
           <p>
             The app makes exactly two kinds of outbound request: to your own Supabase project, and
-            to Have I Been Pwned, which receives five characters of a hash and nothing that
-            identifies you. That second one happens only when you press &ldquo;Check for
-            breaches&rdquo;, or once when you choose a new password, to warn you if it has leaked.
+            to Have I Been Pwned, which receives the first five characters of a password’s hash.
+            That second one happens only when you press &ldquo;Check for breaches&rdquo;, or once
+            when you choose a new sign-in password, to stop you using one that has leaked. Like any
+            request a browser makes, it also carries your IP address and this site’s address, so
+            on a copy of the app that only you use, it shows the check came from you. Your master
+            password is never sent anywhere: a new one is checked on your device only.
           </p>
           <p>
             Website icons are never fetched. Asking a third party for favicons would reveal which

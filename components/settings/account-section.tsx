@@ -30,7 +30,7 @@ export function AccountSection() {
   const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const checkBreaches = useBreachCheck('block')
+  const checkBreaches = useBreachCheck()
 
   const signOut = async (everywhere: boolean) => {
     lock('signout')
