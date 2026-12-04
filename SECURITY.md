@@ -20,6 +20,7 @@ This document describes what that means precisely, what it does not protect agai
 | Someone walks up to your unlocked laptop | An immediate lock the moment the tab is hidden (on by default), an idle timer behind it, cross-tab locking, a privacy screen that blurs secrets when the window loses focus, clipboard clearing, and a master-password prompt before any stored secret is revealed, copied, edited or exported, and before any of these protections — two-factor included — is switched off or loosened. A **Security status** checklist in Settings shows which of these are on. |
 | Someone at a signed-in computer while the vault is locked | **Reset vault** asks for the sign-in password. The new-password page only works straight after a reset email; changing the sign-in password otherwise needs the current one, which Supabase also enforces when "Require current password when updating" is on. |
 | Someone copied your encrypted data and later learned your master password or Recovery Key | Settings → **Encryption key** → *Rotate vault key* re-encrypts every item under a brand-new key and issues a new Recovery Key, so the old copy can no longer be opened with anything. It is all-or-nothing: the re-encrypted items are staged and swapped in by one database transaction, and nothing changes if any step fails. |
+| Sending a password to someone over chat or email, where it stays forever | **Share by link** (an item's ⋯ menu) seals the chosen fields under a key that lives only in the link's `#fragment`, which browsers never send to a server; the database holds ciphertext it can't open. The link stops working after the chosen number of opens (1–10) or its expiry (at most 7 days), whichever comes first, and the owner can revoke it any time. Opening needs a press of **Reveal**, so a mail scanner that fetches the address doesn't use it up. Anyone who holds the link can open it, so it must be sent privately. |
 | A lost device, or a sign-in you don't recognise | Settings → **Signed-in devices** lists every session on the account (browser, address, last activity) and signs out any one of them, or all the others at once. A signed-out device can't renew its sign-in; its current token lapses within the access-token lifetime. |
 | A phishing link that goes through the real sign-in page | Where to go after signing in (`next=`) is resolved the way a browser would and must stay on this site, so a hidden tab or backslash can't turn it into another address. |
 | Offline brute force of the master password | Argon2id with 64 MiB of memory and three passes, with a per-user random salt. **How much that buys you depends entirely on the password you choose — see below.** |
@@ -109,6 +110,14 @@ One row per user: the KDF salt and parameters, and two wrapped copies of the vau
 ### `vault_passkeys`
 
 One row per device enrolled for quick unlock: the credential id, the PRF salt, and a third wrapped copy of the vault key.
+
+### `vault_shares`
+
+One row per open share link: ciphertext under the link's own key (which is not stored anywhere), the item it came from, how many opens it allows and has had, and when it expires. A row disappears on its last open, and the server learns that a link was opened, not what it held.
+
+### `vault_items_next`
+
+Empty except during **Rotate vault key**: the re-encrypted copies of the items, waiting to be swapped in by one transaction.
 
 ### What that lets an observer infer
 

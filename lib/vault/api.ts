@@ -1,5 +1,13 @@
 import type { SupabaseBrowserClient } from '@/lib/supabase/client'
-import type { EncryptedItemRow, KeysetRow, PasskeyRow, SessionRow } from '@/lib/vault/types'
+import type {
+  EncryptedItemRow,
+  KeysetRow,
+  OpenedShareRow,
+  PasskeyRow,
+  SessionRow,
+  ShareRow,
+  ShareStatus,
+} from '@/lib/vault/types'
 
 /**
  * Everything that talks to Supabase about vault data.
@@ -74,6 +82,11 @@ export function throwVaultError(error: SupabaseErrorLike | null, fallback: strin
   if (message.includes('rotation incomplete')) {
     throw new VaultRequestError(
       'Not every item was re-encrypted in time, so nothing was changed. Try again.',
+    )
+  }
+  if (message.includes('share link limit reached')) {
+    throw new VaultRequestError(
+      'You have 50 share links open. Revoke some in Settings → Shared links, then try again.',
     )
   }
   if (message.includes('item limit reached')) {
@@ -463,6 +476,75 @@ export async function commitVaultRotation(
     throw new VaultRequestError('The server didn’t confirm the new key. Reload before doing anything else.')
   }
   return data
+}
+
+// ----------------------------------------------------------- share links ----
+
+const SHARE_COLUMNS = 'id, item_id, max_views, views, expires_at, created_at'
+
+export interface ShareInsert {
+  id: string
+  user_id: string
+  item_id: string
+  ciphertext: string
+  iv: string
+  max_views: number
+  expires_at: string
+}
+
+export async function insertShare(supabase: SupabaseBrowserClient, row: ShareInsert): Promise<void> {
+  const { error } = await supabase.from('vault_shares').insert(row)
+  if (error) throwVaultError(error, 'Couldn’t create the link.')
+}
+
+/** The owner's links that can still be opened, newest first. */
+export async function fetchMyShares(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+): Promise<ShareRow[]> {
+  const { data, error } = await supabase
+    .from('vault_shares')
+    .select(SHARE_COLUMNS)
+    .eq('user_id', userId)
+    .gt('expires_at', new Date().toISOString())
+    .order('created_at', { ascending: false })
+    .limit(100)
+  if (error) throwVaultError(error, 'Couldn’t load your share links.')
+  return asRows<ShareRow>(data).filter((row) => row.views < row.max_views)
+}
+
+export async function deleteShare(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+  id: string,
+): Promise<void> {
+  const { error } = await supabase.from('vault_shares').delete().eq('id', id).eq('user_id', userId)
+  if (error) throwVaultError(error, 'Couldn’t revoke that link.')
+}
+
+export async function deleteAllShares(supabase: SupabaseBrowserClient, userId: string): Promise<void> {
+  const { error } = await supabase.from('vault_shares').delete().eq('user_id', userId)
+  if (error) throwVaultError(error, 'Couldn’t revoke your links.')
+}
+
+/** For whoever holds a link, signed in or not: is it still good? Opens nothing. */
+export async function peekShare(
+  supabase: SupabaseBrowserClient,
+  shareId: string,
+): Promise<ShareStatus | null> {
+  const { data, error } = await supabase.rpc('peek_share', { share_id: shareId })
+  if (error) throwVaultError(error, 'Couldn’t check that link.')
+  return asRows<ShareStatus>(data)[0] ?? null
+}
+
+/** Count one view and fetch the ciphertext. Null when the link has run out. */
+export async function openShareRow(
+  supabase: SupabaseBrowserClient,
+  shareId: string,
+): Promise<OpenedShareRow | null> {
+  const { data, error } = await supabase.rpc('open_share', { share_id: shareId })
+  if (error) throwVaultError(error, 'Couldn’t open that link.')
+  return asRows<OpenedShareRow>(data)[0] ?? null
 }
 
 // -------------------------------------------------------------- sessions ----

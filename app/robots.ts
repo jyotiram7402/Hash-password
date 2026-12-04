@@ -7,7 +7,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: '*',
       allow: '/',
-      disallow: ['/vault', '/vault/', '/auth/', '/reset-password'],
+      disallow: ['/vault', '/vault/', '/auth/', '/reset-password', '/s/'],
     },
   }
 }

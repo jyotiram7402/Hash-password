@@ -61,6 +61,14 @@ export function backupAad(): string {
   return `${CRYPTO_PROTOCOL}:backup`
 }
 
+/**
+ * A share link's ciphertext, bound to its share id. Added after the others;
+ * like them, it must never change once share links exist.
+ */
+export function shareAad(shareId: string): string {
+  return `${CRYPTO_PROTOCOL}:share:${shareId}`
+}
+
 // ---------- Parameters ----------
 
 export interface KdfParams {

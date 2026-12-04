@@ -171,6 +171,27 @@ export interface KeysetRow {
   updated_at: string
 }
 
+/** One of the owner's share links, as listed in Settings (no ciphertext). */
+export interface ShareRow {
+  id: string
+  item_id: string | null
+  max_views: number
+  views: number
+  expires_at: string
+  created_at: string
+}
+
+/** What `peek_share` / `open_share` return to whoever holds a link. */
+export interface ShareStatus {
+  views_left: number
+  expires_at: string
+}
+
+export interface OpenedShareRow extends ShareStatus {
+  ciphertext: string
+  iv: string
+}
+
 /** One sign-in session, as `list_my_sessions()` returns it. */
 export interface SessionRow {
   id: string
