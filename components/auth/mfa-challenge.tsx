@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { verifyCodeWithAny } from '@/lib/supabase/mfa'
 import { TAP_TARGET, cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -16,16 +17,10 @@ import { Input } from '@/components/ui/input'
  * An account can have backup authenticators (Settings → Two-factor), and the
  * person may not know which one they have to hand. So the code is tried
  * against each verified authenticator in turn, oldest first, until one
- * accepts it; a rate-limit answer stops the loop rather than spending more.
+ * accepts it; a rate-limit answer stops the loop rather than spending more
+ * (verifyCodeWithAny in lib/supabase/mfa.ts).
  */
 
-function isRateLimited(error: { status?: number; code?: string; message?: string }): boolean {
-  return (
-    error.status === 429 ||
-    (error.code ?? '').includes('rate_limit') ||
-    (error.message ?? '').toLowerCase().includes('rate limit')
-  )
-}
 export function MfaChallenge({
   onVerified,
   onSignOut,
@@ -55,21 +50,20 @@ export function MfaChallenge({
           return
         }
 
-        for (const factor of verified) {
-          const { error: verifyError } = await supabase.auth.mfa.challengeAndVerify({
-            factorId: factor.id,
-            code: value,
-          })
-          if (!verifyError) {
-            onVerified()
-            return
-          }
-          if (isRateLimited(verifyError)) {
-            setError('Too many attempts. Wait a minute, then enter a fresh code.')
-            setCode('')
-            submittedFor.current = null
-            return
-          }
+        const check = await verifyCodeWithAny(
+          supabase,
+          verified.map((factor) => factor.id),
+          value,
+        )
+        if (check === 'verified') {
+          onVerified()
+          return
+        }
+        if (check === 'rate-limited') {
+          setError('Too many attempts. Wait a minute, then enter a fresh code.')
+          setCode('')
+          submittedFor.current = null
+          return
         }
 
         setError('That code didn’t work. Codes change every 30 seconds.')
