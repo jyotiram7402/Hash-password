@@ -33,6 +33,28 @@ export function holdLockOnHide(): () => void {
   }
 }
 
+/**
+ * Every automatic lock — idle, hidden, and coming back to a tab that was
+ * hidden too long — suspended while a flow that must finish is running. One
+ * flow needs it: "Rotate vault key" re-encrypts the whole vault, which can
+ * take minutes with nothing to click, and a lock halfway would leave the
+ * person on the lock screen while the new key is committed behind it, with
+ * the new Recovery Key never shown. Explicit locks (the Lock button, another
+ * tab, signing out) still apply.
+ */
+let autoLockHolds = 0
+
+/** Suspend all automatic locks. Returns a release function; call it once. */
+export function holdAutoLock(): () => void {
+  autoLockHolds += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    autoLockHolds -= 1
+  }
+}
+
 export interface AutoLockOptions {
   /** Read fresh each tick so a change in Settings takes effect immediately. */
   getTimeoutMs: () => number
@@ -60,13 +82,15 @@ export function startAutoLock({ getTimeoutMs, getLockOnHide, onLock }: AutoLockO
     if (document.visibilityState === 'hidden') {
       hiddenSince = Date.now()
       // Lock the instant the tab is hidden, unless a flow has asked us not to.
-      if (getLockOnHide() && hideLockHolds === 0 && !stopped) onLock('hidden')
+      if (getLockOnHide() && hideLockHolds === 0 && autoLockHolds === 0 && !stopped) {
+        onLock('hidden')
+      }
       return
     }
     const since = hiddenSince
     hiddenSince = null
     noteActivity()
-    if (since !== null && Date.now() - since > getTimeoutMs() && !stopped) {
+    if (since !== null && Date.now() - since > getTimeoutMs() && autoLockHolds === 0 && !stopped) {
       onLock('hidden')
     }
   }
@@ -74,6 +98,12 @@ export function startAutoLock({ getTimeoutMs, getLockOnHide, onLock }: AutoLockO
 
   const interval = setInterval(() => {
     if (stopped) return
+    // While held, the idle clock keeps restarting, so it counts from the
+    // moment the hold ends rather than locking straight away.
+    if (autoLockHolds > 0) {
+      noteActivity()
+      return
+    }
     if (document.visibilityState === 'hidden') return
     if (Date.now() - lastActivity > getTimeoutMs()) onLock('idle')
   }, CHECK_INTERVAL_MS)

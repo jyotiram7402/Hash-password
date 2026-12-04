@@ -9,7 +9,7 @@ import { vaultKeyAad } from '@/lib/crypto/constants'
 import { assertKdfParamsAllowed } from '@/lib/crypto/kdf'
 import { WrongPasswordError, deriveMasterKek, unwrapVaultKey } from '@/lib/crypto/keys'
 import { createClient } from '@/lib/supabase/client'
-import { fetchPasskeys, touchPasskey } from '@/lib/vault/api'
+import { fetchPasskeys, latestKeyset, touchPasskey } from '@/lib/vault/api'
 import { openVault } from '@/lib/vault/items'
 import {
   clearUnlockFailures,
@@ -86,20 +86,22 @@ export function UnlockScreen({
     }
   }, [userId])
 
+  // `current` is the keyset read when the unlock started (latestKeyset), not
+  // the copy this screen was handed, which can be out of date.
   const finish = useCallback(
-    async (vaultKey: CryptoKey) => {
+    async (vaultKey: CryptoKey, current: KeysetRow) => {
       const supabase = createClient()
       setDial('success')
       // The bolts slide back WHILE the items load, not before. Awaiting the
       // animation first added a flat 450 ms to every single unlock.
       const [failed] = await Promise.all([
-        openVault({ supabase, vaultKey, userId, email, keyset }),
+        openVault({ supabase, vaultKey, userId, email, keyset: current }),
         sleep(450),
       ])
       clearUnlockFailures()
       onUnlocked(failed)
     },
-    [email, keyset, onUnlocked, userId],
+    [email, onUnlocked, userId],
   )
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -114,28 +116,29 @@ export function UnlockScreen({
     await nextTwoFrames()
 
     try {
+      const current = await latestKeyset(createClient(), userId, keyset)
       assertKdfParamsAllowed({
-        memoryKiB: keyset.kdf_memory_kib,
-        iterations: keyset.kdf_iterations,
-        parallelism: keyset.kdf_parallelism,
+        memoryKiB: current.kdf_memory_kib,
+        iterations: current.kdf_iterations,
+        parallelism: current.kdf_parallelism,
       })
 
-      const kek = await deriveMasterKek(password, fromBase64(keyset.kdf_salt), {
-        memoryKiB: keyset.kdf_memory_kib,
-        iterations: keyset.kdf_iterations,
-        parallelism: keyset.kdf_parallelism,
+      const kek = await deriveMasterKek(password, fromBase64(current.kdf_salt), {
+        memoryKiB: current.kdf_memory_kib,
+        iterations: current.kdf_iterations,
+        parallelism: current.kdf_parallelism,
       })
 
       const vaultKey = await unwrapVaultKey(
-        keyset.wrapped_key,
-        keyset.wrapped_key_iv,
+        current.wrapped_key,
+        current.wrapped_key_iv,
         kek,
         vaultKeyAad(userId),
         false,
       )
 
       setPassword('')
-      await finish(vaultKey)
+      await finish(vaultKey, current)
     } catch (cause) {
       setDial('error')
       if (cause instanceof WrongPasswordError) {
@@ -158,11 +161,30 @@ export function UnlockScreen({
     try {
       const { unlockWithPasskey } = await import('@/lib/crypto/passkey')
       const supabase = createClient()
-      // Loaded when this screen mounted; only refetch if that hadn't finished.
+      // Loaded when this screen mounted; only refetch if that hadn't finished,
+      // so the fingerprint prompt follows the tap straight away.
       const rows = passkeyRows.length > 0 ? passkeyRows : await fetchPasskeys(supabase, userId)
       const { vaultKey, passkeyId } = await unlockWithPasskey(userId, rows)
+
+      // Then check the row used is still on the server, unchanged. Rotating
+      // the vault key elsewhere deletes every row, and the copy read when
+      // this screen opened would open the old key, under which nothing reads.
+      const [serverRows, current] = await Promise.all([
+        fetchPasskeys(supabase, userId),
+        latestKeyset(supabase, userId, keyset),
+      ])
+      const used = rows.find((row) => row.id === passkeyId)
+      const live = serverRows.find((row) => row.id === passkeyId)
+      if (!used || !live || live.wrapped_key !== used.wrapped_key) {
+        setPasskeyRows(serverRows)
+        setQuickUnlockReady(serverRows.length > 0)
+        throw new Error(
+          'Quick unlock was removed for this device, for example when the vault key was rotated. Use your master password, then set it up again in Settings.',
+        )
+      }
+
       void touchPasskey(supabase, userId, passkeyId)
-      await finish(vaultKey)
+      await finish(vaultKey, current)
     } catch (cause) {
       setError(
         cause instanceof Error

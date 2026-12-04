@@ -7,6 +7,7 @@ import { formatDate, formatRelative, nextTwoFrames } from '@/lib/utils'
 import { WrongPasswordError } from '@/lib/crypto/keys'
 import { createClient } from '@/lib/supabase/client'
 import { deletePasskey, fetchPasskeys, insertPasskey } from '@/lib/vault/api'
+import { assertKeysetCurrent } from '@/lib/vault/items'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
 import { useVault } from '@/lib/vault/use-vault'
 import type { PasskeyRow } from '@/lib/vault/types'
@@ -79,6 +80,12 @@ export function QuickUnlockSection() {
     await nextTwoFrames()
 
     try {
+      const supabase = createClient()
+      // A tab still holding the key from before a rotation (this one, while
+      // the new Recovery Key is on screen, or one that missed the news)
+      // would wrap a key that no longer opens anything into the new row.
+      await assertKeysetCurrent(supabase, userId)
+
       // The master password is asked for again: enrolment needs an
       // extractable vault key, which is dropped as soon as this finishes.
       // Shares the lock screen's throttle.
@@ -92,7 +99,6 @@ export function QuickUnlockSection() {
         vaultKey,
       })
 
-      const supabase = createClient()
       await insertPasskey(supabase, {
         user_id: userId,
         credential_id: enrolment.credentialId,

@@ -12,6 +12,7 @@ import {
 } from '@/lib/crypto/keys'
 import { generateRecoveryKey } from '@/lib/crypto/recovery-key'
 import type { SupabaseBrowserClient } from '@/lib/supabase/client'
+import { sleep } from '@/lib/utils'
 import {
   clearNextItemRows,
   commitVaultRotation,
@@ -23,6 +24,7 @@ import {
 import { resealIdentity } from '@/lib/vault/emergency'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
 import type { ItemPayload, KeysetRow } from '@/lib/vault/types'
+import { noteUnsavedRecoveryKey } from '@/lib/vault/unsaved-recovery-key'
 
 /**
  * Rotate the vault key: a brand-new key, every item re-encrypted under it.
@@ -49,8 +51,21 @@ import type { ItemPayload, KeysetRow } from '@/lib/vault/types'
  *     and every emergency contact this person confirmed has to be confirmed
  *     again (their copy holds the old key).
  *
- * The extractable copy of the new key exists only inside this function and is
- * never returned: the caller gets a non-extractable session key.
+ * Nothing of the new key leaves this function, the extractable copy least of
+ * all: the caller gets only the new Recovery Key's text, to show once. The
+ * tab keeps the old key until it locks (the settings section locks it once
+ * the Recovery Key has been saved), and every item write checks key_version
+ * first, so the old key can't save anything meanwhile. Reopening the vault
+ * with the new key in place was tried and dropped: items already in memory
+ * keep the ciphertext of their day, and "undo delete" would put old-key
+ * ciphertext back.
+ *
+ * The new Recovery Key must never be lost. Before the swap a note goes into
+ * this device's storage (lib/vault/unsaved-recovery-key.ts), so if the key
+ * never reaches the screen, the vault asks for a new one after the next
+ * unlock. And an error from the swap doesn't prove it failed, because the
+ * answer can be lost after the database committed: the keyset is read back,
+ * and only a keyset still without the new key counts as "nothing changed".
  */
 
 const BATCH = 50
@@ -65,11 +80,24 @@ export interface RotationProgress {
 }
 
 export interface RotationResult {
-  keyset: KeysetRow
-  /** Non-extractable, for the session from now on. */
-  sessionKey: CryptoKey
   /** Shown once: the old Recovery Key no longer works. */
   recoveryKeyText: string
+}
+
+/**
+ * The swap's answer was lost and the keyset couldn't be read back, so it
+ * isn't known whether the new key is live. Both outcomes are safe once the
+ * vault is locked and unlocked again: the master password opens whichever
+ * key is live (the lock screen reads the keyset afresh), and if it is the new
+ * one, the vault asks for a new Recovery Key. The caller locks.
+ */
+export class RotationUnclearError extends Error {
+  constructor() {
+    super(
+      'The connection dropped at the last step, so it isn’t clear whether your vault key changed. Your vault was locked to be safe: unlock it again, and if it then asks you to create a new Recovery Key, do that straight away.',
+    )
+    this.name = 'RotationUnclearError'
+  }
 }
 
 /** Some items couldn't be read with the current key, so rotating would lose them. */
@@ -171,19 +199,14 @@ export async function rotateVaultKey(options: {
     recovery_wrapped_key_iv: recoveryWrapped.iv,
   }
 
-  let nextVersion: number
+  // 5. Upload to staging, starting from empty.
   try {
-    // 5. Upload to staging, starting from empty.
     report('uploading', 0, staged.length)
     await clearNextItemRows(supabase, userId)
     for (let start = 0; start < staged.length; start += UPLOAD_BATCH) {
       await insertNextItemRows(supabase, staged.slice(start, start + UPLOAD_BATCH))
       report('uploading', Math.min(start + UPLOAD_BATCH, staged.length), staged.length)
     }
-
-    // 6. All of it, or none of it.
-    report('saving')
-    nextVersion = await commitVaultRotation(supabase, keyset.key_version, newKeyset, identity)
   } catch (cause) {
     // Nothing live changed. Tidy the staging rows; failing to is harmless,
     // the next attempt starts by clearing them anyway.
@@ -191,19 +214,47 @@ export async function rotateVaultKey(options: {
     throw cause
   }
 
-  // From here the new key is live, so nothing may throw: the new Recovery
-  // Key has to reach the person, or they would be left without one. If the
-  // keyset can't be read back, the one just written is rebuilt locally.
-  let updated: KeysetRow | null = null
+  // 6. All of it, or none of it. The note goes first: from the moment the
+  // swap commits, the old Recovery Key is dead and the new one exists only
+  // in this tab.
+  report('saving')
+  await noteUnsavedRecoveryKey(userId, newKeyset.recovery_wrapped_key)
   try {
-    updated = await fetchKeyset(supabase, userId)
-  } catch {
-    updated = null
+    await commitVaultRotation(supabase, keyset.key_version, newKeyset, identity)
+  } catch (cause) {
+    const landed = await rotationLanded(supabase, userId, newKeyset.recovery_wrapped_key)
+    if (landed === null) throw new RotationUnclearError()
+    if (!landed) {
+      // Nothing live changed. The note can stay: it only holds the digest
+      // of a key that never reached the server, so it can't match anything.
+      await clearNextItemRows(supabase, userId).catch(() => undefined)
+      throw cause
+    }
+    // The swap went through and only its answer was lost: carry on, so the
+    // new Recovery Key reaches the screen.
   }
-  const keysetAfter: KeysetRow =
-    updated && updated.key_version === nextVersion
-      ? updated
-      : { ...keyset, ...newKeyset, key_version: nextVersion }
 
-  return { keyset: keysetAfter, sessionKey, recoveryKeyText: recovery.text }
+  return { recoveryKeyText: recovery.text }
+}
+
+/**
+ * Whether the swap went through, judged by the keyset now on the server:
+ * true when it holds the new Recovery Key's wrap, null when it can't be read
+ * (a few tries, a second apart, for a connection that is coming back).
+ */
+async function rotationLanded(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+  recoveryWrap: string,
+): Promise<boolean | null> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await sleep(1000)
+    try {
+      const row = await fetchKeyset(supabase, userId)
+      return row !== null && row.recovery_wrapped_key === recoveryWrap
+    } catch {
+      // Try again.
+    }
+  }
+  return null
 }

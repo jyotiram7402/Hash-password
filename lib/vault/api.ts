@@ -191,6 +191,35 @@ export async function fetchKeyset(
   return asRow<KeysetRow>(data)
 }
 
+/**
+ * The keyset as it is on the server now, for the lock screen and recovery.
+ *
+ * The copy those screens were handed can be out of date: a tab that was
+ * already locked when another tab or device rotated the vault key, changed
+ * the master password or made a new Recovery Key never read it again. The
+ * old copy would open the old key, under which nothing reads any more, and
+ * refuse the new Recovery Key as a typo. If the server can't be reached, the
+ * copy is used as before; loading the items fails next anyway.
+ */
+export async function latestKeyset(
+  supabase: SupabaseBrowserClient,
+  userId: string,
+  known: KeysetRow,
+): Promise<KeysetRow> {
+  let row: KeysetRow | null
+  try {
+    row = await fetchKeyset(supabase, userId)
+  } catch {
+    return known
+  }
+  if (!row) {
+    throw new VaultRequestError(
+      'Your vault’s keys are no longer on the server. It may have been reset on another device: reload the page.',
+    )
+  }
+  return row
+}
+
 export interface NewKeyset {
   kdf_salt: string
   kdf_memory_kib: number

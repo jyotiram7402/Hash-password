@@ -22,15 +22,16 @@ import type { EncryptedItemRow, ItemPayload, KeysetRow, VaultItem } from '@/lib/
 const DECRYPT_BATCH = 50
 
 /**
- * The keyset changed on another device since this tab unlocked: a new master
- * password, a new Recovery Key, or a rotated vault key. Writing now could
- * store an item under a key that no longer opens the vault, so nothing is
- * written.
+ * The keyset changed since this tab unlocked: a new master password, a new
+ * Recovery Key, or a rotated vault key, on another device or in this tab
+ * (which keeps the old key while a rotation's new Recovery Key is on screen).
+ * Writing now could store an item under a key that no longer opens the
+ * vault, so nothing is written.
  */
 export class VaultKeyChangedError extends Error {
   constructor() {
     super(
-      'Your vault changed on another device (a new master password or a new key). Nothing was saved. Lock the vault and unlock it again to carry on.',
+      'Your vault’s keys changed since you unlocked it (a new master password or a new key). Nothing was saved. Lock the vault and unlock it again to carry on.',
     )
     this.name = 'VaultKeyChangedError'
   }

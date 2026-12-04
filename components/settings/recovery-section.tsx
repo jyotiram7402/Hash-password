@@ -19,6 +19,7 @@ import { holdLockOnHide } from '@/lib/vault/auto-lock'
 import { unwrapWithMasterPassword } from '@/lib/vault/master-password'
 import { setKeyset } from '@/lib/vault/store'
 import { buildEmergencyKit, downloadEmergencyKit } from '@/lib/vault/export'
+import { clearUnsavedRecoveryKey, noteUnsavedRecoveryKey } from '@/lib/vault/unsaved-recovery-key'
 import { useVault } from '@/lib/vault/use-vault'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -74,6 +75,10 @@ export function RecoverySection() {
       const wrapped = await wrapVaultKey(vaultKey, recoveryKek, aad)
       await verifyWrappedKey(wrapped, recoveryKek, aad)
 
+      // From the moment this saves, the old key is dead and the new one is
+      // only on this screen. If the vault locks before "I've saved it", the
+      // note makes it ask for another one after the next unlock.
+      await noteUnsavedRecoveryKey(userId, wrapped.wrapped)
       const supabase = createClient()
       const updated = await updateKeyset(supabase, userId, keyset.key_version, {
         recovery_wrapped_key: wrapped.wrapped,
@@ -100,6 +105,7 @@ export function RecoverySection() {
 
   return (
     <SettingsSection
+      id="recovery"
       title="Recovery Key"
       description="The only way into your vault if you forget your master password."
     >
@@ -133,7 +139,14 @@ export function RecoverySection() {
               <Printer aria-hidden="true" className="size-4" />
               Print
             </Button>
-            <Button size="sm" variant="primary" onClick={() => setCreated(null)}>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                if (userId) clearUnsavedRecoveryKey(userId)
+                setCreated(null)
+              }}
+            >
               I’ve saved it
             </Button>
           </div>
