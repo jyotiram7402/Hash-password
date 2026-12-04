@@ -11,6 +11,7 @@ import { AccountSection } from '@/components/settings/account-section'
 import { SessionsSection } from '@/components/settings/sessions-section'
 import { InstallSection } from '@/components/settings/install-section'
 import { DangerZone } from '@/components/settings/danger-zone'
+import { AboutSection } from '@/components/settings/about-section'
 
 export const metadata: Metadata = {
   title: 'Settings',
@@ -34,6 +35,7 @@ export default function VaultSettingsPage() {
         <AccountSection />
         <SessionsSection />
         <InstallSection />
+        <AboutSection />
         <DangerZone />
       </div>
     </div>
