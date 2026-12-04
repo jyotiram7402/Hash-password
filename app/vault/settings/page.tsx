@@ -10,6 +10,7 @@ import { DataSection } from '@/components/settings/data-section'
 import { AppearanceSection } from '@/components/settings/appearance-section'
 import { AccountSection } from '@/components/settings/account-section'
 import { SessionsSection } from '@/components/settings/sessions-section'
+import { SharesSection } from '@/components/settings/shares-section'
 import { InstallSection } from '@/components/settings/install-section'
 import { DangerZone } from '@/components/settings/danger-zone'
 import { AboutSection } from '@/components/settings/about-section'
@@ -33,6 +34,7 @@ export default function VaultSettingsPage() {
         <QuickUnlockSection />
         <TwoFactorSection />
         <DataSection />
+        <SharesSection />
         <AppearanceSection />
         <AccountSection />
         <SessionsSection />

@@ -82,6 +82,26 @@ create table if not exists public.vault_items_next (
 );
 alter table public.vault_items_next enable row level security;
 revoke all on table public.vault_items_next from anon, authenticated;
+
+-- Share links: one item's chosen fields, sealed under a key that exists only in
+-- the link's fragment (never sent to any server). The owner creates, lists
+-- and revokes their own; whoever holds the link opens it through
+-- open_share(), which counts the view and deletes the row when it runs out.
+-- item_id only lets the owner see which item a link was for; deleting the
+-- item deletes its links.
+create table if not exists public.vault_shares (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  item_id     uuid references public.vault_items (id) on delete cascade,
+  ciphertext  text not null check (char_length(ciphertext) between 24 and 120000),
+  iv          text not null check (char_length(iv) = 16),
+  max_views   integer not null check (max_views between 1 and 10),
+  views       integer not null default 0 check (views >= 0),
+  expires_at  timestamptz not null,
+  created_at  timestamptz not null default now()
+);
+alter table public.vault_shares enable row level security;
+revoke all on table public.vault_shares from anon, authenticated;
 -- WebAuthn allows credential ids of up to 1023 bytes, which is 1364 characters
 -- in base64url; the original cap of 1024 characters was below that. CREATE
 -- TABLE IF NOT EXISTS never changes an existing table, so the cap is re-applied
@@ -162,6 +182,27 @@ begin
 end;
 $$;
 
+-- New share links: start unopened, expire between now and seven days out, and
+-- one account holds at most 50 at a time (expired ones are cleared first).
+create or replace function private.enforce_share_rules()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.views := 0;
+  new.created_at := now();
+  if new.expires_at <= now() or new.expires_at > now() + interval '7 days 5 minutes' then
+    raise exception 'Share links last between a few minutes and seven days';
+  end if;
+  delete from public.vault_shares where user_id = new.user_id and expires_at <= now();
+  if (select count(*) from public.vault_shares where user_id = new.user_id) >= 50 then
+    raise exception 'Share link limit reached (50 links)';
+  end if;
+  return new;
+end;
+$$;
+
 -- True when the user has no verified MFA factor, or has one and this session is aal2.
 create or replace function private.mfa_requirement_met()
 returns boolean
@@ -205,10 +246,17 @@ create trigger vault_items_next_enforce_limit
   before insert or update of ciphertext on public.vault_items_next
   for each row execute function private.enforce_vault_next_limit();
 
+drop trigger if exists vault_shares_rules on public.vault_shares;
+create trigger vault_shares_rules
+  before insert on public.vault_shares
+  for each row execute function private.enforce_share_rules();
+
 -- ---------- Privileges ----------
 
-revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next from anon, authenticated;
+revoke all on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next, public.vault_shares from anon, authenticated;
 grant select, insert, update, delete on table public.vault_keys, public.vault_items, public.vault_passkeys, public.vault_items_next to authenticated;
+-- No update on share links: views and expiry change only through open_share().
+grant select, insert, delete on table public.vault_shares to authenticated;
 
 -- Anything created in public later (the SQL editor runs as postgres) starts
 -- closed to anon as well, instead of inheriting Supabase's open default. The
@@ -227,7 +275,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['vault_keys', 'vault_items', 'vault_passkeys', 'vault_items_next'] loop
+  foreach t in array array['vault_keys', 'vault_items', 'vault_passkeys', 'vault_items_next', 'vault_shares'] loop
     execute format('alter table public.%I enable row level security', t);
 
     execute format('drop policy if exists owner_select on public.%I', t);
@@ -392,6 +440,66 @@ $$;
 
 revoke all on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text) from public, anon;
 grant execute on function public.commit_vault_rotation(integer, text, integer, integer, integer, text, text, text, text) to authenticated;
+
+-- ---------- Share links (opened by anyone holding the link) ----------
+
+-- These two are the only things the anon role may do in this database. Both
+-- are SECURITY DEFINER and take one share id, which is a random UUID that
+-- only exists in the link, so nobody can find a link by searching. Neither
+-- returns who shared it or which item it came from.
+
+-- Is the link still good, and how many views does it have left? Opens nothing.
+create or replace function public.peek_share(share_id uuid)
+returns table (views_left integer, expires_at timestamptz)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  return query
+    select s.max_views - s.views, s.expires_at
+      from public.vault_shares s
+     where s.id = share_id and s.expires_at > now() and s.views < s.max_views;
+end;
+$$;
+
+-- Count one view and hand over the ciphertext; the link's key (in its
+-- fragment) is what opens it, in the browser. The row is deleted on its last
+-- view, or as soon as anyone finds it expired.
+create or replace function public.open_share(share_id uuid)
+returns table (ciphertext text, iv text, views_left integer, expires_at timestamptz)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  link public.vault_shares%rowtype;
+begin
+  select * into link from public.vault_shares s where s.id = share_id for update;
+  if not found then
+    return;
+  end if;
+  if link.expires_at <= now() or link.views >= link.max_views then
+    delete from public.vault_shares s where s.id = share_id;
+    return;
+  end if;
+
+  if link.views + 1 >= link.max_views then
+    delete from public.vault_shares s where s.id = share_id;
+  else
+    update public.vault_shares s set views = s.views + 1 where s.id = share_id;
+  end if;
+
+  return query select link.ciphertext, link.iv, link.max_views - link.views - 1, link.expires_at;
+end;
+$$;
+
+revoke all on function public.peek_share(uuid) from public;
+revoke all on function public.open_share(uuid) from public;
+grant execute on function public.peek_share(uuid) to anon, authenticated;
+grant execute on function public.open_share(uuid) to anon, authenticated;
 
 -- ---------- Signed-in devices (Settings → Signed-in devices) ----------
 

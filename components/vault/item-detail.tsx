@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   History,
+  Link as LinkIcon,
   Pencil,
   Star,
   Trash2,
@@ -35,6 +36,7 @@ import { CopyButton } from '@/components/vault/copy-button'
 import { Monogram } from '@/components/vault/monogram'
 import { SecretText } from '@/components/vault/secret-text'
 import { TotpCode } from '@/components/vault/totp-code'
+import { ShareDialog } from '@/components/vault/share-dialog'
 
 /** Revealed secrets hide themselves again after this long. */
 const REVEAL_SECONDS = 20
@@ -137,6 +139,10 @@ export function ItemDetail({ item, onEdit, onDelete, onToggleFavorite, onClose }
   const favorite = payload.favorite === true
 
   const [showNotes, setShowNotes] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  // Cards are never shared by link: a card number in someone else's inbox is
+  // not a risk worth a convenience.
+  const shareable = payload.type !== 'card'
 
   const strength = useMemo(() => {
     if (payload.type !== 'login' || !payload.password) return null
@@ -196,6 +202,15 @@ export function ItemDetail({ item, onEdit, onDelete, onToggleFavorite, onClose }
           <Menu
             label="More actions"
             items={[
+              ...(shareable
+                ? [
+                    {
+                      label: 'Share by link',
+                      icon: <LinkIcon aria-hidden="true" className="size-4" />,
+                      onSelect: () => setShareOpen(true),
+                    },
+                  ]
+                : []),
               {
                 label: 'Delete',
                 tone: 'danger',
@@ -221,6 +236,10 @@ export function ItemDetail({ item, onEdit, onDelete, onToggleFavorite, onClose }
           ) : null}
         </div>
       </header>
+
+      {shareable ? (
+        <ShareDialog open={shareOpen} item={item} onClose={() => setShareOpen(false)} />
+      ) : null}
 
       <div className="flex-1">
         {payload.type === 'login' ? (
