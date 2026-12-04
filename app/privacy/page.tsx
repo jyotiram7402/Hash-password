@@ -60,9 +60,10 @@ export default function PrivacyPage() {
             quietly.
           </p>
           <p>
-            The app makes exactly two kinds of outbound request: to your own Supabase project, and —
-            only when you press &ldquo;Check for breaches&rdquo; — to Have I Been Pwned, which
-            receives five characters of a hash and nothing that identifies you.
+            The app makes exactly two kinds of outbound request: to your own Supabase project, and
+            to Have I Been Pwned, which receives five characters of a hash and nothing that
+            identifies you. That second one happens only when you press &ldquo;Check for
+            breaches&rdquo;, or once when you choose a new password, to warn you if it has leaked.
           </p>
           <p>
             Website icons are never fetched. Asking a third party for favicons would reveal which

@@ -19,6 +19,7 @@ import {
 } from '@/lib/crypto/keys'
 import { generateRecoveryKey, recoveryKeyTail } from '@/lib/crypto/recovery-key'
 import { suggestMasterPassphrase } from '@/lib/password/generator'
+import { useBreachCheck } from '@/lib/password/use-breach-check'
 import {
   estimateStrength,
   masterPasswordCaution,
@@ -99,6 +100,7 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
     [password, email],
   )
   const caution = useMemo(() => masterPasswordCaution(password, email), [password, email])
+  const checkBreaches = useBreachCheck('warn')
 
   const site = siteUrl()
   const kitText = recoveryKeyText
@@ -157,6 +159,14 @@ export function SetupWizard({ userId, email, onReady }: SetupWizardProps) {
 
     setError(null)
     setBusy(true)
+    const breached = await checkBreaches(password)
+    if (breached) {
+      setError(breached)
+      setBusy(false)
+      void focusFirstInvalid(form)
+      return
+    }
+
     setDial('working')
     // Let the dial start turning before Argon2id blocks the main thread.
     await nextTwoFrames()

@@ -6,6 +6,7 @@ import { LogOut } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { authErrorMessage } from '@/lib/supabase/auth-errors'
 import { verifySignInPassword } from '@/lib/supabase/verify-password'
+import { useBreachCheck } from '@/lib/password/use-breach-check'
 import { focusFirstInvalid } from '@/lib/utils'
 import { postSessionMessage } from '@/lib/vault/broadcast'
 import { lock } from '@/lib/vault/store'
@@ -29,6 +30,7 @@ export function AccountSection() {
   const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const checkBreaches = useBreachCheck('block')
 
   const signOut = async (everywhere: boolean) => {
     lock('signout')
@@ -66,6 +68,13 @@ export function AccountSection() {
 
     setBusy(true)
     try {
+      const breached = await checkBreaches(next)
+      if (breached) {
+        setError(breached)
+        void focusFirstInvalid(form)
+        return
+      }
+
       // Prove they know the current password before changing it, on a
       // throwaway client: signing in again here would replace this session,
       // and with two-factor on, drop it to aal1 so the change is refused.

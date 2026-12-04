@@ -25,6 +25,7 @@ import {
   masterPasswordCaution,
   masterPasswordProblem,
 } from '@/lib/password/strength'
+import { useBreachCheck } from '@/lib/password/use-breach-check'
 import { createClient } from '@/lib/supabase/client'
 import { fetchRawSample, updateKeyset } from '@/lib/vault/api'
 import { openVault } from '@/lib/vault/items'
@@ -92,6 +93,7 @@ export function RecoveryFlow({
     [password, email],
   )
   const caution = useMemo(() => masterPasswordCaution(password, email), [password, email])
+  const checkBreaches = useBreachCheck('warn')
 
   const discardRecoveredKey = useCallback((why: 'timeout' | 'hidden') => {
     if (savingRef.current) return
@@ -195,8 +197,18 @@ export function RecoveryFlow({
 
     setBusy(true)
     setError(null)
-    setDial('working')
+    // Held through the breach check too, so the five-minute timer can't close
+    // the vault while the check is still waiting on the network.
     savingRef.current = true
+    const breached = await checkBreaches(password)
+    if (breached) {
+      savingRef.current = false
+      setError(breached)
+      setBusy(false)
+      void focusFirstInvalid(form)
+      return
+    }
+    setDial('working')
     await nextTwoFrames()
 
     try {

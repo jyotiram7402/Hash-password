@@ -114,6 +114,30 @@ export async function checkPasswords(
   return results
 }
 
+/**
+ * How many times one password appears in known breaches: 0 when it doesn't,
+ * null when the check could not run (offline, blocked, or slower than
+ * `timeoutMs`). Callers carry on when it is null: a breach check is advice,
+ * and it must never stop someone signing up or changing a password.
+ *
+ * Same k-anonymity as the Health scan: only five characters of the SHA-1
+ * hash leave the device, with Add-Padding so the reply size says nothing.
+ */
+export async function breachCount(password: string, timeoutMs = 5000): Promise<number | null> {
+  if (!password) return 0
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const results = await checkPasswords([password], { signal: controller.signal })
+    if (controller.signal.aborted) return null
+    return results.get(password) ?? 0
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Drop the cache, e.g. when the vault locks. */
 export function clearBreachCache(): void {
   prefixCache.clear()
