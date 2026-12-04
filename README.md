@@ -180,7 +180,7 @@ Use a personal mailbox with two-factor for these accounts and for your vault sig
 
 **2. A weak master password.** The app accepts a short one on purpose, but a copy of the encrypted database can be ground through offline with no rate limit, and every other defence assumes the master password is hard to guess. Use a long passphrase of several random words, and nothing you use anywhere else.
 
-**3. In the app.** Settings → **Two-factor**: on. With it on, someone who steals only your sign-in password can't even read the encrypted rows. Keep the Emergency Kit offline, and take an encrypted backup (Settings → Data) now and then: a free Supabase project that stays paused long enough can be removed.
+**3. In the app.** Settings → **Two-factor**: on. With it on, someone who steals only your sign-in password can't even read the encrypted rows. Then press **Add authenticator** there and set up a second phone, a tablet or a second app as a backup: with only one, losing that phone means you can't sign in. Keep the Emergency Kit offline, and take an encrypted backup (Settings → Data) now and then: a free Supabase project that stays paused long enough can be removed.
 
 **4. On GitHub.** Settings → **Code security**: turn on Dependabot alerts and Dependabot security updates. `.github/dependabot.yml` is already in the repository, so updates arrive as pull requests you can read before anything reaches Vercel. If the repository is public, also turn on **Private vulnerability reporting** (Settings → Code security) and add a ruleset on `main` that requires a pull request, so nothing lands on `main` without a merge you can see.
 
