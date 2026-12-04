@@ -247,3 +247,76 @@ $$;
 
 revoke all on function public.delete_my_account() from public, anon;
 grant execute on function public.delete_my_account() to authenticated;
+
+-- ---------- Signed-in devices (Settings → Signed-in devices) ----------
+
+-- The caller's own sign-in sessions, most recently active first. It reads
+-- auth.sessions, so it runs as its owner, but it only ever returns rows for
+-- auth.uid(), and nothing at all to a session that still owes its two-factor
+-- code. plpgsql on purpose: its body is not checked against auth.sessions
+-- until it runs, so a project whose auth tables differ still runs this whole
+-- file; Settings then says it couldn't load the list.
+create or replace function public.list_my_sessions()
+returns table (
+  id uuid,
+  created_at timestamptz,
+  last_active_at timestamptz,
+  user_agent text,
+  ip text,
+  is_current boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  current_session uuid := nullif(auth.jwt() ->> 'session_id', '')::uuid;
+begin
+  if auth.uid() is null or not private.mfa_requirement_met() then
+    return;
+  end if;
+  return query
+    select s.id,
+           s.created_at,
+           greatest(s.created_at, s.updated_at, s.refreshed_at::timestamptz),
+           s.user_agent,
+           host(s.ip),
+           s.id = current_session
+      from auth.sessions s
+     where s.user_id = auth.uid()
+     order by 3 desc
+     limit 50;
+end;
+$$;
+
+revoke all on function public.list_my_sessions() from public, anon;
+grant execute on function public.list_my_sessions() to authenticated;
+
+-- Sign out one other device by ending its session, as Supabase's own sign-out
+-- does; its refresh tokens go with it. Never the session making the call (use
+-- Sign out for that), never another user's.
+create or replace function public.revoke_my_session(target uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_session uuid := nullif(auth.jwt() ->> 'session_id', '')::uuid;
+  removed integer;
+begin
+  if auth.uid() is null or not private.mfa_requirement_met() then
+    raise exception 'Two-factor verification required';
+  end if;
+  if target is not distinct from current_session then
+    raise exception 'Use Sign out to end this session';
+  end if;
+  delete from auth.sessions where id = target and user_id = auth.uid();
+  get diagnostics removed = row_count;
+  return removed > 0;
+end;
+$$;
+
+revoke all on function public.revoke_my_session(uuid) from public, anon;
+grant execute on function public.revoke_my_session(uuid) to authenticated;
