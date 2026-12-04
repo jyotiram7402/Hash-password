@@ -12,7 +12,20 @@ import { Input } from '@/components/ui/input'
  *
  * Submits as soon as six digits are present, because retyping a code that has
  * already rotated is the most common failure here.
+ *
+ * An account can have backup authenticators (Settings → Two-factor), and the
+ * person may not know which one they have to hand. So the code is tried
+ * against each verified authenticator in turn, oldest first, until one
+ * accepts it; a rate-limit answer stops the loop rather than spending more.
  */
+
+function isRateLimited(error: { status?: number; code?: string; message?: string }): boolean {
+  return (
+    error.status === 429 ||
+    (error.code ?? '').includes('rate_limit') ||
+    (error.message ?? '').toLowerCase().includes('rate limit')
+  )
+}
 export function MfaChallenge({
   onVerified,
   onSignOut,
@@ -34,23 +47,34 @@ export function MfaChallenge({
         const { data: factors, error: listError } = await supabase.auth.mfa.listFactors()
         if (listError) throw listError
 
-        const factor = factors?.totp?.find((item) => item.status === 'verified') ?? factors?.totp?.[0]
-        if (!factor) {
+        const verified = (factors?.totp ?? [])
+          .filter((item) => item.status === 'verified')
+          .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+        if (verified.length === 0) {
           setError('No authenticator app is set up on this account.')
           return
         }
 
-        const { error: verifyError } = await supabase.auth.mfa.challengeAndVerify({
-          factorId: factor.id,
-          code: value,
-        })
-        if (verifyError) {
-          setError('That code didn’t work. Codes change every 30 seconds.')
-          setCode('')
-          submittedFor.current = null
-          return
+        for (const factor of verified) {
+          const { error: verifyError } = await supabase.auth.mfa.challengeAndVerify({
+            factorId: factor.id,
+            code: value,
+          })
+          if (!verifyError) {
+            onVerified()
+            return
+          }
+          if (isRateLimited(verifyError)) {
+            setError('Too many attempts. Wait a minute, then enter a fresh code.')
+            setCode('')
+            submittedFor.current = null
+            return
+          }
         }
-        onVerified()
+
+        setError('That code didn’t work. Codes change every 30 seconds.')
+        setCode('')
+        submittedFor.current = null
       } catch {
         setError('That code didn’t work. Codes change every 30 seconds.')
         setCode('')
@@ -80,7 +104,7 @@ export function MfaChallenge({
       <Field
         id="mfa-code"
         label="Six-digit code"
-        hint="Open your authenticator app and enter the current code."
+        hint="Open your authenticator app (or a backup one) and enter the current code."
         error={error}
       >
         <Input

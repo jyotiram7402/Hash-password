@@ -39,7 +39,8 @@ type Async<T> = { state: 'loading' } | { state: 'ready'; value: T }
 export function SecurityStatus() {
   const settings = useSyncExternalStore(subscribeSettings, readSettings, getServerSettings)
   const { userId } = useVault()
-  const [twoFactor, setTwoFactor] = useState<Async<boolean>>({ state: 'loading' })
+  // How many verified authenticators: 0 is off, 1 is on with no backup.
+  const [twoFactor, setTwoFactor] = useState<Async<number>>({ state: 'loading' })
   const [passkeys, setPasskeys] = useState<Async<number>>({ state: 'loading' })
 
   useEffect(() => {
@@ -50,11 +51,11 @@ export function SecurityStatus() {
       .listFactors()
       .then(({ data }) => {
         if (!active) return
-        const on = Boolean(data?.totp?.some((factor) => factor.status === 'verified'))
-        setTwoFactor({ state: 'ready', value: on })
+        const count = (data?.totp ?? []).filter((factor) => factor.status === 'verified').length
+        setTwoFactor({ state: 'ready', value: count })
       })
       .catch(() => {
-        if (active) setTwoFactor({ state: 'ready', value: false })
+        if (active) setTwoFactor({ state: 'ready', value: 0 })
       })
 
     if (userId) {
@@ -75,14 +76,28 @@ export function SecurityStatus() {
   const checks: Check[] = [
     {
       label: 'Two-factor sign-in',
-      ok: twoFactor.state === 'ready' && twoFactor.value,
+      ok: twoFactor.state === 'ready' && twoFactor.value > 0,
       value:
         twoFactor.state === 'loading'
           ? 'Checking…'
-          : twoFactor.value
+          : twoFactor.value > 0
             ? 'On'
             : 'Off — a stolen sign-in password would be enough to reach your encrypted data',
       href: '#two-factor',
+    },
+    {
+      label: 'Backup authenticator',
+      ok: twoFactor.state === 'ready' && twoFactor.value > 1,
+      value:
+        twoFactor.state === 'loading'
+          ? 'Checking…'
+          : twoFactor.value > 1
+            ? `${twoFactor.value} authenticators`
+            : twoFactor.value === 1
+              ? 'None — losing your phone would lock you out of signing in (optional)'
+              : 'Turn on two-factor first (optional)',
+      href: '#two-factor',
+      optional: true,
     },
     {
       label: 'Lock when switching away',
