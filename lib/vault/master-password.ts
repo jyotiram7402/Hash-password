@@ -11,12 +11,14 @@ import type { KeysetRow } from '@/lib/vault/types'
 /**
  * Checking the master password while the vault is already open.
  *
- * Six places ask for it again: the reveal prompt, both exports, changing the
- * master password, a new Recovery Key, quick-unlock enrolment and deleting
- * the account. Each used to derive and unwrap on its own, with no throttle,
- * so someone at an unlocked machine could guess through any of them at
- * Argon2id speed while the lock screen made the same person wait up to a
- * minute between tries. They all come through here now and share the lock
+ * Every place that asks for it again comes through here: the reveal prompt,
+ * both exports, changing the master password, a new Recovery Key,
+ * quick-unlock enrolment, rotating the vault key, confirming an emergency
+ * contact, adding or removing an authenticator, deleting all items and
+ * deleting the account. The first of them used to derive and unwrap on their
+ * own, with no throttle, so someone at an unlocked machine could guess
+ * through any of them at Argon2id speed while the lock screen made the same
+ * person wait up to a minute between tries. Here they share the lock
  * screen's counter in lib/vault/auto-lock.ts.
  *
  * Returns the vault key, non-extractable unless a re-wrap flow asks for an
