@@ -6,13 +6,16 @@
  * the app is renamed, or every existing vault becomes impossible to open.
  */
 
-export const APP_NAME = 'Vault'
+export const APP_NAME = '#password'
 
 /**
  * Lower-case, hyphenated form of APP_NAME, used for download file names
- * (`vault-backup-2026-10-25.json`). Derived, so renaming stays a one-line job.
+ * (`hashpassword-backup-2026-12-04.json`). A leading "#" is spelled out as
+ * "hash" — a bare "#" would be dropped and leave just "password-backup", and
+ * "#" means something else in URLs. Derived, so renaming stays a one-line job.
  */
 export const APP_SLUG = APP_NAME.toLowerCase()
+  .replace(/#/g, 'hash')
   .replace(/[^a-z0-9]+/g, '-')
   .replace(/^-+|-+$/g, '')
 
@@ -30,14 +33,18 @@ export const APP_SLUG = APP_NAME.toLowerCase()
  */
 export const STORAGE_PREFIX = 'vault'
 
-export const APP_TAGLINE = 'A safe for every password you own.'
+/** The slogan: the master password is the one thing left to remember. */
+export const APP_TAGLINE = 'The only password you need to remember.'
+
+/** The short promise that goes beside the slogan: what it costs, where it’s locked. */
+export const APP_PROMISE = 'Free forever. Encrypted on your device.'
 
 /**
- * Deliberately does not name the app: the product name and the word "vault"
- * would otherwise collide in copy like "Vault encrypts your vault".
+ * Deliberately does not name the app, so it reads well in metadata and
+ * search results whatever the name is.
  */
 export const APP_DESCRIPTION =
-  'Your logins are encrypted on your device before anything is saved. Our servers only hold scrambled data they can’t read. Your master password is the only key.'
+  'A free password manager that encrypts every login on your device before anything is saved. The server only holds scrambled data it can’t read, and your master password is the only key.'
 
 /** Public repository address. Leave empty to hide the repository link. */
 export const REPO_URL = ''

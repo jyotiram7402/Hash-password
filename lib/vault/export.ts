@@ -52,10 +52,9 @@ unlock screen, enter the key above, and choose a new master password.
 }
 
 export function downloadEmergencyKit(input: EmergencyKitInput): void {
-  downloadTextFile(
-    `${input.appName.toLowerCase()}-emergency-kit-${isoDateStamp()}.txt`,
-    buildEmergencyKit(input),
-  )
+  // The file name uses the slug, not the display name: "#password" would
+  // otherwise put a "#" in the file name.
+  downloadTextFile(`${APP_SLUG}-emergency-kit-${isoDateStamp()}.txt`, buildEmergencyKit(input))
 }
 
 // ------------------------------------------------------------------ backup --

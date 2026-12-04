@@ -1,6 +1,5 @@
 import Link from 'next/link'
-import { LogoMark } from '@/components/brand/logo'
-import { APP_NAME } from '@/lib/config'
+import { LogoMark, Wordmark } from '@/components/brand/logo'
 
 export interface AuthCardProps {
   title: string
@@ -16,7 +15,7 @@ export function AuthCard({ title, subtitle, children, footer }: AuthCardProps) {
       <div className="w-full max-w-md">
         <Link href="/" className="mb-7 inline-flex items-center gap-2 rounded-btn text-safe">
           <LogoMark className="size-7" />
-          <span className="plate text-lg text-ink">{APP_NAME}</span>
+          <Wordmark className="text-lg" />
         </Link>
 
         <div className="rounded-panel border border-line bg-surface p-6 sm:p-7">

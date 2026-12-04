@@ -1,8 +1,8 @@
-# Vault
+# #password
 
-Vault is a free password manager that runs in any modern browser and installs like an app on phones and computers. Your logins are encrypted on your own device before anything is saved, so the server only ever holds scrambled data it cannot read.
+**The only password you need to remember.** #password is a free password manager that runs in any modern browser and installs like an app on phones and computers. Your logins are encrypted on your own device before anything is saved, so the server only ever holds scrambled data it cannot read.
 
-> **Renaming it:** change `APP_NAME` in [lib/config.ts](lib/config.ts) and everything the user sees follows, including download file names. Do **not** touch `CRYPTO_PROTOCOL` in [lib/crypto/constants.ts](lib/crypto/constants.ts) — changing it makes every existing vault impossible to open.
+> **Renaming it:** change `APP_NAME` in [lib/config.ts](lib/config.ts) and everything the user sees follows, including download file names. Three things do not follow, on purpose: `CRYPTO_PROTOCOL` in [lib/crypto/constants.ts](lib/crypto/constants.ts) (changing it makes every existing vault impossible to open), `STORAGE_PREFIX` (changing it resets everyone's settings), and the email subject lines and sender name you typed into Supabase (update those by hand, below).
 
 The details of how that works are in [SECURITY.md](SECURITY.md).
 
@@ -94,7 +94,7 @@ Supabase's built-in email sender is for development only: about two emails an ho
 
 1. Create a new Gmail account only for app emails, for example `yourname.apps@gmail.com`. Its name appears under the app name in every email, so keep it short and neutral. Don't use your personal or work inbox.
 2. **Google Account → Security** → turn on **2-Step Verification**. App passwords require it.
-3. Go to `myaccount.google.com/apppasswords` and create one named for this project, e.g. "Vault Supabase". Copy the 16-letter password — Google shows it once. Make a separate app password per project, so you can revoke one without breaking the others.
+3. Go to `myaccount.google.com/apppasswords` and create one named for this project, e.g. "hashpassword Supabase". Copy the 16-letter password — Google shows it once. Make a separate app password per project, so you can revoke one without breaking the others.
 
 > Keep that app password out of code, `.env` files, chats and documents. Type it straight into Supabase.
 
@@ -103,7 +103,7 @@ Supabase's built-in email sender is for development only: about two emails an ho
 | Field | Value |
 |---|---|
 | Sender email | your app Gmail address |
-| Sender name | `Vault` |
+| Sender name | `#password` |
 | Host | `smtp.gmail.com` |
 | Port | `587` (if that fails, `465`) |
 | Username | the same Gmail address, in full |
@@ -263,16 +263,16 @@ The app runs at `http://localhost:3000`. `npm run typecheck` checks the types wi
 
 Paste each of these into **Authentication → Emails → Templates** in Supabase.
 
-**Confirm signup** — subject: `Confirm your Vault account`
+**Confirm signup** — subject: `Confirm your #password account`
 
 ```html
 <h2>Confirm your email</h2>
-<p>Confirm this address to finish creating your Vault account.</p>
+<p>Confirm this address to finish creating your #password account.</p>
 <p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email&next=/vault">Confirm email</a></p>
 <p>If you didn't sign up, you can ignore this email.</p>
 ```
 
-**Reset password** — subject: `Reset your Vault sign-in password`
+**Reset password** — subject: `Reset your #password sign-in password`
 
 ```html
 <h2>Reset your sign-in password</h2>
@@ -293,7 +293,7 @@ Paste each of these into **Authentication → Emails → Templates** in Supabase
 
 ```html
 <h2>Your sign-in link</h2>
-<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=magiclink&next=/vault">Sign in to Vault</a></p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=magiclink&next=/vault">Sign in to #password</a></p>
 ```
 
 ---

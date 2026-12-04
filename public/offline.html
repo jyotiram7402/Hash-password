@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <!-- Static file: it cannot import APP_NAME, so this one name is by hand. -->
-    <title>You're offline · Vault</title>
+    <title>You're offline · #password</title>
     <meta name="robots" content="noindex" />
     <style>
       :root {
@@ -55,19 +55,16 @@
       .mark {
         width: 56px;
         height: 56px;
-        border-radius: 50%;
-        border: 3px solid var(--brass);
-        background: var(--bg);
+        border-radius: 14px;
+        background: var(--safe);
+        color: var(--bg);
         display: flex;
         align-items: center;
         justify-content: center;
         margin-bottom: 24px;
-      }
-      .keyhole {
-        width: 14px;
-        height: 22px;
-        border-radius: 7px 7px 3px 3px;
-        background: var(--safe);
+        font-size: 34px;
+        font-weight: 800;
+        line-height: 1;
       }
       h1 {
         margin: 0 0 8px;
@@ -86,7 +83,7 @@
   </head>
   <body>
     <main>
-      <div class="mark" aria-hidden="true"><span class="keyhole"></span></div>
+      <div class="mark" aria-hidden="true">#</div>
       <h1>You're offline</h1>
       <p>Your vault needs a connection. Reconnect and try again.</p>
       <p>Nothing is stored on this device, so there is nothing here to read while you wait.</p>

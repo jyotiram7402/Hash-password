@@ -4,24 +4,23 @@ import { ImageResponse } from 'next/og'
  * The app icon, generated in code.
  *
  * No raster images are committed to this repository, so every PNG the manifest
- * needs is drawn here with plain flex boxes and rounded corners — shapes that
- * the renderer behind next/og handles without needing a font file.
+ * needs is drawn here with plain boxes and rounded corners — shapes that the
+ * renderer behind next/og handles without needing a font file.
  *
- * Maskable icons keep the mark inside the central 80% on a full-bleed
+ * The mark is a hash sign: two horizontal bars and two vertical bars tilted
+ * like an italic "#", in enamel on the brand green.
+ *
+ * Maskable icons keep the mark inside the central area on a full-bleed
  * background, so platforms that crop to a circle or a squircle never clip it.
  */
 
 const SAFE = '#2E4A3F'
-const SAFE_DARK = '#24402F'
-const SAFE_DEEP = '#1B3326'
-const BRASS = '#D6A54E'
 const ENAMEL = '#F5F7F2'
 
 export function renderAppIcon(size: number, opts: { maskable?: boolean } = {}): ImageResponse {
   const maskable = opts.maskable === true
-  // The mark occupies 80% of a maskable icon, and 92% of a normal one.
-  const mark = size * (maskable ? 0.8 : 0.92)
-  const ring = Math.max(2, size * 0.035)
+  // The hash fills 58% of a maskable icon (inside the safe zone) and 66% of a normal one.
+  const mark = size * (maskable ? 0.58 : 0.66)
 
   return new ImageResponse(
     (
@@ -36,59 +35,39 @@ export function renderAppIcon(size: number, opts: { maskable?: boolean } = {}): 
           borderRadius: maskable ? 0 : size * 0.22,
         }}
       >
-        <div
-          style={{
-            width: mark * 0.86,
-            height: mark * 0.86,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: mark,
-            border: `${ring}px solid ${BRASS}`,
-            background: SAFE_DARK,
-          }}
-        >
-          <div
-            style={{
-              width: mark * 0.56,
-              height: mark * 0.56,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: mark,
-              background: SAFE_DEEP,
-            }}
-          >
-            {/* Keyhole: a disc over a tapered-looking shaft. */}
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-              }}
-            >
-              <div
-                style={{
-                  width: mark * 0.18,
-                  height: mark * 0.18,
-                  borderRadius: mark,
-                  background: ENAMEL,
-                }}
-              />
-              <div
-                style={{
-                  width: mark * 0.1,
-                  height: mark * 0.17,
-                  marginTop: -mark * 0.03,
-                  borderRadius: mark * 0.02,
-                  background: ENAMEL,
-                }}
-              />
-            </div>
-          </div>
-        </div>
+        <HashMark size={mark} color={ENAMEL} />
       </div>
     ),
     { width: size, height: size },
+  )
+}
+
+/** A hash sign drawn with four bars, `size` pixels square. Shared with the social image. */
+export function HashMark({ size, color }: { size: number; color: string }) {
+  const bar = size * 0.15
+  const vertical = {
+    position: 'absolute' as const,
+    top: 0,
+    width: bar,
+    height: size,
+    borderRadius: bar,
+    background: color,
+    transform: 'rotate(12deg)',
+  }
+  const horizontal = {
+    position: 'absolute' as const,
+    height: bar,
+    width: size * 0.94,
+    borderRadius: bar,
+    background: color,
+  }
+
+  return (
+    <div style={{ position: 'relative', display: 'flex', width: size, height: size }}>
+      <div style={{ ...vertical, left: size * 0.31 - bar / 2 }} />
+      <div style={{ ...vertical, left: size * 0.69 - bar / 2 }} />
+      <div style={{ ...horizontal, left: size * 0.05, top: size * 0.33 - bar / 2 }} />
+      <div style={{ ...horizontal, left: size * 0.01, top: size * 0.67 - bar / 2 }} />
+    </div>
   )
 }

@@ -1,19 +1,14 @@
 import { APP_NAME } from '@/lib/config'
 import { cn } from '@/lib/utils'
 
-/** The twelve tick marks of the simplified mark, pre-computed. */
-const TICKS = Array.from({ length: 12 }, (_, index) => {
-  const angle = (index * Math.PI) / 6
-  const sin = Math.sin(angle)
-  const cos = Math.cos(angle)
-  return {
-    x1: 32 + 16.5 * sin,
-    y1: 32 - 16.5 * cos,
-    x2: 32 + 20 * sin,
-    y2: 32 - 20 * cos,
-  }
-})
-
+/**
+ * The mark: a hash sign cut out of a rounded tile.
+ *
+ * The tile takes the current text colour (the brand green from `text-safe`),
+ * and the hash is drawn in the page background colour, so it reads as cut out
+ * of the tile in both themes: dark green with a light hash in light mode,
+ * light green with a dark hash in dark mode. Tokens only, no fixed colours.
+ */
 export function LogoMark({ className }: { className?: string }) {
   return (
     <svg
@@ -21,23 +16,13 @@ export function LogoMark({ className }: { className?: string }) {
       aria-hidden="true"
       className={cn('size-8 shrink-0', className)}
     >
-      <circle cx="32" cy="32" r="21.5" fill="none" stroke="currentColor" strokeWidth="2.4" opacity="0.5" />
-      <circle cx="32" cy="32" r="14" fill="currentColor" opacity="0.1" />
-      <g stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-        {TICKS.map((tick, index) => (
-          <line
-            key={index}
-            x1={tick.x1.toFixed(2)}
-            y1={tick.y1.toFixed(2)}
-            x2={tick.x2.toFixed(2)}
-            y2={tick.y2.toFixed(2)}
-          />
-        ))}
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="currentColor" />
+      <g className="stroke-bg" strokeWidth="6" strokeLinecap="round" fill="none">
+        <line x1="27.5" y1="15" x2="23.5" y2="49" />
+        <line x1="41.5" y1="15" x2="37.5" y2="49" />
+        <line x1="17" y1="26" x2="49" y2="26" />
+        <line x1="15" y1="38" x2="47" y2="38" />
       </g>
-      <path
-        d="M32 24.6a4.4 4.4 0 0 1 2.42 8.07L36 40.4h-8l1.58-7.73A4.4 4.4 0 0 1 32 24.6z"
-        fill="currentColor"
-      />
     </svg>
   )
 }
@@ -45,19 +30,34 @@ export function LogoMark({ className }: { className?: string }) {
 export interface LogoProps {
   className?: string
   markClassName?: string
-  /** Hide the wordmark and keep only the dial. */
+  /** Hide the wordmark and keep only the mark. */
   markOnly?: boolean
+}
+
+/**
+ * When the name starts with "#", the wordmark sets that character in brass and
+ * the rest in ink. Derived from APP_NAME, so a rename still needs no change here.
+ */
+function splitName(name: string): { accent: string; rest: string } {
+  return name.startsWith('#') ? { accent: '#', rest: name.slice(1) } : { accent: '', rest: name }
+}
+
+/** The name as text, with the accent applied. `className` sets size and weight. */
+export function Wordmark({ className }: { className?: string }) {
+  const { accent, rest } = splitName(APP_NAME)
+  return (
+    <span className={cn('plate text-ink', className)}>
+      {accent ? <span className="text-brass">{accent}</span> : null}
+      {rest}
+    </span>
+  )
 }
 
 export function Logo({ className, markClassName, markOnly = false }: LogoProps) {
   return (
     <span className={cn('inline-flex items-center gap-2 text-safe', className)}>
       <LogoMark className={markClassName} />
-      {markOnly ? (
-        <span className="sr-only">{APP_NAME}</span>
-      ) : (
-        <span className="plate text-xl text-ink">{APP_NAME}</span>
-      )}
+      {markOnly ? <span className="sr-only">{APP_NAME}</span> : <Wordmark className="text-xl" />}
     </span>
   )
 }
